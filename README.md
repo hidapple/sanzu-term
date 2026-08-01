@@ -48,7 +48,8 @@ xcodebuild -project SanzuTerm.xcodeproj -scheme SanzuTerm \
 xcrun simctl list devices available | grep iPad
 
 UDID=<上で確認したUDID>
-xcrun simctl boot $UDID
+xcrun simctl boot $UDID   # ヘッドレス起動。画面を見るには Simulator.app が必要
+open -a Simulator         # 起動済みデバイスにGUIウィンドウを付ける
 APP=$(find ~/Library/Developer/Xcode/DerivedData/SanzuTerm-* \
   -name "SanzuTerm.app" -path "*iphonesimulator*" | head -1)
 xcrun simctl install $UDID "$APP"

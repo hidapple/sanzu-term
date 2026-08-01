@@ -1,0 +1,28 @@
+name: SanzuTerm
+options:
+  bundleIdPrefix: com.hidapple
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  SanzuTerm:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    dependencies:
+      - framework: Vendor/ghostty-vt.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hidapple.sanzuterm
+        PRODUCT_NAME: SanzuTerm
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SUPPORTS_MACCATALYST: NO
+        # ghostty-vt.xcframework ships an arm64-only simulator slice
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

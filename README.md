@@ -1,0 +1,62 @@
+# SanzuTerm
+
+iPad向けのネイティブSSHクライアント(開発初期)。
+
+既存のiOS向けSSHクライアントは日本語入力(IME)周りのバグが多い。**日本語入力が完璧に動くターミナル**を差別化ポイントとして開発する。
+
+## アーキテクチャ
+
+| 層 | 担当 | 状態 |
+|---|---|---|
+| VT(端末エミュレーション) | [libghostty-vt](https://libghostty.tip.ghostty.org/)(Ghosttyから抽出されたCライブラリ) | ✅ 組み込み済み |
+| 描画 | 自作(まずCoreText、将来Metal化)。libghostty-vtのrender state APIを使う | 未着手 |
+| SSH | SwiftNIO SSH(予定) | 未着手 |
+| 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする | 未着手 |
+
+現状は疎通スモークテストまで:SwiftUIアプリからlibghostty-vtにVTシーケンスを流し、パース結果の画面テキストを表示できることをiPadシミュレータで確認済み(`Sources/ContentView.swift`)。
+
+## 開発環境
+
+- Nix(flake)で管理。devShellに **Zig 0.16.0**(Ghostty mainの要求バージョン)と XcodeGen が入る
+- Xcode(iOS SDK / Metal Toolchain 込み)は Nix 管理外。`/Applications/Xcode.app` に必要
+- Ghosttyのリポジトリを `~/dev/src/github.com/ghostty-org/ghostty` にcloneしておく(パスは `GHOSTTY_DIR` で変更可)
+
+```sh
+nix develop            # Zig + XcodeGen が入ったシェル
+```
+
+## ビルド手順
+
+```sh
+# 1. libghostty-vt の XCFramework をビルドして Vendor/ に配置
+nix develop -c ./scripts/build-ghostty-vt.sh
+
+# 2. Xcodeプロジェクト生成(project.yml が原本。xcodeproj はコミットしない)
+nix develop -c xcodegen generate
+
+# 3. ビルド
+xcodebuild -project SanzuTerm.xcodeproj -scheme SanzuTerm \
+  -destination 'generic/platform=iOS Simulator' build
+```
+
+普段の開発は `SanzuTerm.xcodeproj` をXcodeで開いて Cmd+R でよい。
+
+## シミュレータでの起動(CLI)
+
+```sh
+# デバイス一覧から iPad の UDID を確認
+xcrun simctl list devices available | grep iPad
+
+UDID=<上で確認したUDID>
+xcrun simctl boot $UDID
+APP=$(find ~/Library/Developer/Xcode/DerivedData/SanzuTerm-* \
+  -name "SanzuTerm.app" -path "*iphonesimulator*" | head -1)
+xcrun simctl install $UDID "$APP"
+xcrun simctl launch $UDID com.hidapple.sanzuterm
+```
+
+## 注意点・ハマりどころ
+
+- **libghostty のAPIは未安定**(pre-1.0、破壊的変更が予告されている)。Ghosttyのcommitを固定して意識的に追従する
+- flakeは `mkShellNoCC` を使う。通常の `mkShell` だとNix stdenvのxcrunシムがXcodeを隠し、Zigが `DarwinSdkNotFound` で失敗する
+- ghostty-vt.xcframework のシミュレータスライスはarm64のみ。`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64` を設定済み(project.yml)

@@ -1,56 +1,93 @@
 import SwiftUI
-import GhosttyVt
+import Observation
 
-/// Smoke test view: feeds VT escape sequences (including Japanese wide
-/// characters) into libghostty-vt and shows the parsed screen as plain text.
-/// This only proves the library links and works; the real renderer comes later.
+/// Demo screen for the rendering layer: feeds a VT showcase into
+/// `TerminalEngine` and draws it with `TerminalGridView`. A clock in the
+/// top-right corner updates every second to exercise the snapshot loop.
+/// Real input (SSH, IME) comes in later layers.
 struct ContentView: View {
+    @State private var model = TerminalDemoModel()
+    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
     var body: some View {
-        ScrollView {
-            Text(Self.smokeTest())
-                .font(.system(.body, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
+        ZStack {
+            Color(cgColor: (model.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
+                .ignoresSafeArea()
+            ScrollView([.horizontal, .vertical]) {
+                TerminalGridView(snapshot: model.snapshot)
+                    .fixedSize()
+                    .padding()
+            }
         }
+        .onAppear { model.start() }
+        .onReceive(clock) { _ in model.tick() }
+    }
+}
+
+@Observable
+final class TerminalDemoModel {
+    private(set) var snapshot: TerminalSnapshot?
+    @ObservationIgnored private var engine: TerminalEngine?
+    @ObservationIgnored
+    private let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    func start() {
+        guard engine == nil, let engine = TerminalEngine(cols: 80, rows: 24) else { return }
+        self.engine = engine
+        engine.feed(Self.demoFeed())
+        tick()
     }
 
-    static func smokeTest() -> String {
-        var terminal: GhosttyTerminal? = nil
-        guard ghostty_terminal_new(nil, &terminal, 80, 24) == GHOSTTY_SUCCESS,
-              let terminal
-        else { return "ghostty_terminal_new failed" }
-        defer { ghostty_terminal_free(terminal) }
-
-        let input = "\u{1b}[1;31mHello\u{1b}[0m from libghostty-vt \(ghosttyVersion())\r\n"
-            + "こんにちは、世界 👻\r\n"
-            + "\u{1b}[3Cindented by cursor-forward\r\n"
-        let bytes = Array(input.utf8)
-        bytes.withUnsafeBufferPointer { buf in
-            ghostty_terminal_vt_write(terminal, buf.baseAddress, buf.count)
-        }
-
-        var opts = GhosttyFormatterTerminalOptions()
-        opts.size = MemoryLayout<GhosttyFormatterTerminalOptions>.size
-        opts.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN
-        opts.trim = true
-
-        var formatter: GhosttyFormatter? = nil
-        guard ghostty_formatter_terminal_new(nil, &formatter, terminal, opts) == GHOSTTY_SUCCESS,
-              let formatter
-        else { return "ghostty_formatter_terminal_new failed" }
-        defer { ghostty_formatter_free(formatter) }
-
-        var ptr: UnsafeMutablePointer<UInt8>? = nil
-        var len: size_t = 0
-        guard ghostty_formatter_format_alloc(formatter, nil, &ptr, &len) == GHOSTTY_SUCCESS,
-              let ptr
-        else { return "ghostty_formatter_format_alloc failed" }
-        defer { ghostty_free(nil, ptr, len) }
-
-        return String(decoding: UnsafeBufferPointer(start: ptr, count: len), as: UTF8.self)
+    func tick() {
+        guard let engine else { return }
+        let time = timeFormatter.string(from: Date())
+        // Save cursor, stamp the clock into the top-right corner, restore.
+        engine.feed("\u{1b}7\u{1b}[1;73H\u{1b}[1;33m\(time)\u{1b}[0m\u{1b}8")
+        snapshot = engine.snapshot()
     }
 
-    private static func ghosttyVersion() -> String {
-        "" // build_info API hookup comes later; placeholder for now
+    private static func demoFeed() -> String {
+        let e = "\u{1b}"
+        var s = ""
+        s += "\(e)[1;35mSanzuTerm\(e)[0m \(e)[2mlibghostty-vt render state → CoreText cell grid\(e)[0m\r\n"
+        s += "\r\n"
+
+        s += "ANSI 16  : "
+        for i in 0..<8 { s += "\(e)[4\(i)m  " }
+        s += "\(e)[0m "
+        for i in 0..<8 { s += "\(e)[10\(i)m  " }
+        s += "\(e)[0m\r\n"
+
+        s += "256色    : "
+        for i in stride(from: 16, to: 232, by: 6) { s += "\(e)[48;5;\(i)m " }
+        s += "\(e)[0m\r\n"
+
+        s += "TrueColor: "
+        for i in 0..<60 {
+            let r = 40 + i * 215 / 59
+            let b = 255 - i * 215 / 59
+            s += "\(e)[48;2;\(r);80;\(b)m "
+        }
+        s += "\(e)[0m\r\n"
+        s += "\r\n"
+
+        s += "スタイル : \(e)[1mbold\(e)[0m \(e)[3mitalic\(e)[0m \(e)[4munderline\(e)[0m "
+        s += "\(e)[9mstrike\(e)[0m \(e)[7m inverse \(e)[0m \(e)[2mfaint\(e)[0m "
+        s += "\(e)[1;4;31mまとめて\(e)[0m\r\n"
+
+        s += "日本語   : こんにちは、世界 👻 全角(ワイド)と半角の混在テスト\r\n"
+        s += "\r\n"
+
+        s += "罫線     : ┌─────────────┐\r\n"
+        s += "           │ 箱の中身 OK │\r\n"
+        s += "           └─────────────┘\r\n"
+        s += "\r\n"
+
+        s += "\(e)[1;32muser@ipad\(e)[0m:\(e)[1;34m~/dev/sanzu-term\(e)[0m$ "
+        return s
     }
 }

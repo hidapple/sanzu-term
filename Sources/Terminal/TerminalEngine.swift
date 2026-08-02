@@ -1,0 +1,218 @@
+import Foundation
+import GhosttyVt
+
+/// Owns a libghostty-vt terminal instance plus the render state used to read
+/// it, and converts the visible screen into `TerminalSnapshot` values.
+///
+/// Not thread-safe: all calls must come from a single thread (currently the
+/// main thread). When the SSH layer lands, IO will feed bytes through a lock
+/// and we can switch to the two-phase begin/end update API.
+final class TerminalEngine {
+    private let terminal: GhosttyTerminal
+    private let renderState: GhosttyRenderState
+    private var rowIterator: GhosttyRenderStateRowIterator
+    private var rowCells: GhosttyRenderStateRowCells
+
+    init?(cols: UInt16, rows: UInt16) {
+        var terminal: GhosttyTerminal? = nil
+        guard ghostty_terminal_new(nil, &terminal, cols, rows) == GHOSTTY_SUCCESS,
+              let terminal else { return nil }
+
+        var state: GhosttyRenderState? = nil
+        guard ghostty_render_state_new(nil, &state) == GHOSTTY_SUCCESS, let state else {
+            ghostty_terminal_free(terminal)
+            return nil
+        }
+
+        var iterator: GhosttyRenderStateRowIterator? = nil
+        var cells: GhosttyRenderStateRowCells? = nil
+        guard ghostty_render_state_row_iterator_new(nil, &iterator) == GHOSTTY_SUCCESS,
+              let iterator,
+              ghostty_render_state_row_cells_new(nil, &cells) == GHOSTTY_SUCCESS,
+              let cells
+        else {
+            ghostty_render_state_row_iterator_free(iterator)
+            ghostty_render_state_free(state)
+            ghostty_terminal_free(terminal)
+            return nil
+        }
+
+        self.terminal = terminal
+        self.renderState = state
+        self.rowIterator = iterator
+        self.rowCells = cells
+    }
+
+    deinit {
+        ghostty_render_state_row_cells_free(rowCells)
+        ghostty_render_state_row_iterator_free(rowIterator)
+        ghostty_render_state_free(renderState)
+        ghostty_terminal_free(terminal)
+    }
+
+    /// Feed raw VT bytes (e.g. SSH output) into the terminal.
+    func feed(_ bytes: [UInt8]) {
+        bytes.withUnsafeBufferPointer { buf in
+            ghostty_terminal_vt_write(terminal, buf.baseAddress, buf.count)
+        }
+    }
+
+    func feed(_ text: String) {
+        feed(Array(text.utf8))
+    }
+
+    /// Read the current screen into a snapshot and mark the render state clean.
+    ///
+    /// V1 rebuilds the full grid every call; per-row dirty tracking is wired
+    /// through the API (rows are cleaned below) so an incremental Metal
+    /// renderer can adopt it later without engine changes.
+    func snapshot() -> TerminalSnapshot? {
+        guard ghostty_render_state_update(renderState, terminal) == GHOSTTY_SUCCESS
+        else { return nil }
+
+        var cols: UInt16 = 0
+        var rows: UInt16 = 0
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLS, &cols)
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows)
+
+        var colors = GhosttyRenderStateColors()
+        colors.size = MemoryLayout<GhosttyRenderStateColors>.size
+        ghostty_render_state_colors_get(renderState, &colors)
+
+        var snapshot = TerminalSnapshot(
+            cols: Int(cols),
+            rows: Int(rows),
+            background: TermColor(colors.background),
+            foreground: TermColor(colors.foreground),
+            cells: [],
+            cursor: readCursor(explicitColor: colors.cursor_has_value ? TermColor(colors.cursor) : nil)
+        )
+
+        guard ghostty_render_state_get(
+            renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIterator
+        ) == GHOSTTY_SUCCESS else { return nil }
+
+        var grid: [[TerminalSnapshot.Cell]] = []
+        grid.reserveCapacity(Int(rows))
+        var utf8Scratch = [UInt8](repeating: 0, count: 128)
+
+        while ghostty_render_state_row_iterator_next(rowIterator) {
+            guard ghostty_render_state_row_get(
+                rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &rowCells
+            ) == GHOSTTY_SUCCESS else { continue }
+
+            var row: [TerminalSnapshot.Cell] = []
+            row.reserveCapacity(Int(cols))
+            while ghostty_render_state_row_cells_next(rowCells) {
+                row.append(readCell(scratch: &utf8Scratch))
+            }
+            grid.append(row)
+
+            // Rebuilding the row means it is now clean.
+            var clean = false
+            ghostty_render_state_row_set(
+                rowIterator, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean)
+        }
+        snapshot.cells = grid
+
+        var dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE
+        ghostty_render_state_set(renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &dirty)
+
+        return snapshot
+    }
+
+    private func readCell(scratch: inout [UInt8]) -> TerminalSnapshot.Cell {
+        var cell = TerminalSnapshot.Cell()
+
+        var raw: GhosttyCell = 0
+        if ghostty_render_state_row_cells_get(
+            rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw
+        ) == GHOSTTY_SUCCESS {
+            var wide = GHOSTTY_CELL_WIDE_NARROW
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide)
+            switch wide {
+            case GHOSTTY_CELL_WIDE_WIDE: cell.width = 2
+            case GHOSTTY_CELL_WIDE_SPACER_TAIL, GHOSTTY_CELL_WIDE_SPACER_HEAD: cell.width = 0
+            default: cell.width = 1
+            }
+        }
+
+        if cell.width > 0 {
+            cell.text = scratch.withUnsafeMutableBufferPointer { buf in
+                var out = GhosttyBuffer(ptr: buf.baseAddress, cap: buf.count, len: 0)
+                guard ghostty_render_state_row_cells_get(
+                    rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &out
+                ) == GHOSTTY_SUCCESS, out.len > 0 else { return "" }
+                return String(decoding: buf[0..<out.len], as: UTF8.self)
+            }
+        }
+
+        // FG/BG return GHOSTTY_INVALID_VALUE when the cell has no explicit
+        // color; nil in the snapshot means "use default".
+        var rgb = GhosttyColorRgb()
+        if ghostty_render_state_row_cells_get(
+            rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &rgb
+        ) == GHOSTTY_SUCCESS {
+            cell.foreground = TermColor(rgb)
+        }
+        if ghostty_render_state_row_cells_get(
+            rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &rgb
+        ) == GHOSTTY_SUCCESS {
+            cell.background = TermColor(rgb)
+        }
+
+        var hasStyling = false
+        ghostty_render_state_row_cells_get(
+            rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING, &hasStyling)
+        if hasStyling {
+            var style = GhosttyStyle()
+            style.size = MemoryLayout<GhosttyStyle>.size
+            if ghostty_render_state_row_cells_get(
+                rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style
+            ) == GHOSTTY_SUCCESS {
+                cell.bold = style.bold
+                cell.italic = style.italic
+                cell.faint = style.faint
+                cell.inverse = style.inverse
+                cell.underline = style.underline != 0
+                cell.strikethrough = style.strikethrough
+            }
+        }
+
+        return cell
+    }
+
+    private func readCursor(explicitColor: TermColor?) -> TerminalSnapshot.Cursor? {
+        var visible = false
+        ghostty_render_state_get(
+            renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible)
+        var inViewport = false
+        ghostty_render_state_get(
+            renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &inViewport)
+        guard visible, inViewport else { return nil }
+
+        var x: UInt16 = 0
+        var y: UInt16 = 0
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &x)
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &y)
+
+        var rawStyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK
+        ghostty_render_state_get(
+            renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &rawStyle)
+        let style: TerminalSnapshot.CursorStyle
+        switch rawStyle {
+        case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR: style = .bar
+        case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE: style = .underline
+        case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW: style = .blockHollow
+        default: style = .block
+        }
+
+        return TerminalSnapshot.Cursor(x: Int(x), y: Int(y), style: style, color: explicitColor)
+    }
+}
+
+private extension TermColor {
+    init(_ rgb: GhosttyColorRgb) {
+        self.init(r: rgb.r, g: rgb.g, b: rgb.b)
+    }
+}

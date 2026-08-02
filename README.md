@@ -9,11 +9,11 @@ iPad向けのネイティブSSHクライアント(開発初期)。
 | 層 | 担当 | 状態 |
 |---|---|---|
 | VT(端末エミュレーション) | [libghostty-vt](https://libghostty.tip.ghostty.org/)(Ghosttyから抽出されたCライブラリ) | ✅ 組み込み済み |
-| 描画 | 自作(まずCoreText、将来Metal化)。libghostty-vtのrender state APIを使う | 未着手 |
+| 描画 | 自作(まずCoreText、将来Metal化)。libghostty-vtのrender state APIを使う | ✅ CoreText版 |
 | SSH | SwiftNIO SSH(予定) | 未着手 |
 | 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする | 未着手 |
 
-現状は疎通スモークテストまで:SwiftUIアプリからlibghostty-vtにVTシーケンスを流し、パース結果の画面テキストを表示できることをiPadシミュレータで確認済み(`Sources/ContentView.swift`)。
+現状はセルグリッド描画まで:`TerminalEngine`(`Sources/Terminal/`)がlibghostty-vtのrender state APIで画面を`TerminalSnapshot`(値型)に読み出し、`TerminalGridView`(`Sources/Rendering/`)がCoreTextでセルグリッドを描画する。色(16/256/TrueColor)・スタイル(bold/italic/underline/strike/inverse/faint)・全角ワイドセル・絵文字・カーソルをiPadシミュレータで確認済み。`ContentView`はデモ用VTシーケンスを流し、右上の時計を毎秒更新してスナップショット再生成を確認している。描画バックエンドは`TerminalSnapshot`境界で分離してあり、Metal化はエンジンに手を入れずに差し替え可能。
 
 ## 開発環境
 

@@ -13,9 +13,24 @@ final class TerminalKeyBar: UIInputView {
     var onCtrlToggle: ((Bool) -> Void)?
 
     private let ctrlButton = UIButton(type: .system)
+    private var allButtons: [UIButton] = []
 
     var isCtrlArmed: Bool = false {
         didSet { ctrlButton.isSelected = isCtrlArmed }
+    }
+
+    /// While the IME is composing, none of these keys can do their job:
+    /// arrows/esc belong to the IME (which we cannot feed), and sending
+    /// sequences to the remote mid-composition is meaningless. Disable
+    /// the whole bar so the state is visible.
+    var isComposing: Bool = false {
+        didSet {
+            guard isComposing != oldValue else { return }
+            if isComposing { isCtrlArmed = false }
+            for button in allButtons {
+                button.isEnabled = !isComposing
+            }
+        }
     }
 
     init() {
@@ -55,6 +70,7 @@ final class TerminalKeyBar: UIInputView {
             buttons.append(button)
         }
 
+        allButtons = buttons
         let stack = UIStackView(arrangedSubviews: buttons)
         stack.axis = .horizontal
         stack.spacing = 8

@@ -94,7 +94,10 @@ final class TerminalGridUIView: UIView {
     }
 
     var preedit: Preedit? {
-        didSet { setNeedsDisplay() }
+        didSet {
+            setNeedsDisplay()
+            keyBar.isComposing = preedit != nil
+        }
     }
 
     var isComposing: Bool { preedit != nil }
@@ -168,6 +171,11 @@ final class TerminalGridUIView: UIView {
         for press in presses {
             guard let key = press.key else { continue }
             let mods = key.modifierFlags
+            // Ctrl+Space is iPadOS's input-source switcher (Japanese/
+            // English) — let the system have it. Terminals traditionally
+            // map it to NUL, but Ctrl+@ produces NUL too and IME switching
+            // is this app's whole reason to exist.
+            if key.charactersIgnoringModifiers == " " { continue }
             if mods.contains(.control), !mods.contains(.command),
                let byte = Self.controlByte(for: key.charactersIgnoringModifiers) {
                 onInput?(String(UnicodeScalar(byte)))
@@ -197,7 +205,7 @@ final class TerminalGridUIView: UIView {
             // responder, so a plain becomeFirstResponder() would no-op.
             // Cycle the responder status; the become must wait a runloop
             // turn or it races the in-flight resign.
-            resignFirstResponder()
+            _ = resignFirstResponder()
             DispatchQueue.main.async { self.becomeFirstResponder() }
         }
         // else: keyboard already up — a tap should not bounce it. Dismissal
@@ -334,8 +342,12 @@ final class TerminalGridUIView: UIView {
         }
 
         // Pass 2: cursor, under the text so the glyph stays readable.
-        if let cursor = snapshot.cursor {
-            drawCursor(cursor, in: ctx, snapshot: snapshot)
+        // Normalized so a cursor on (or on the spacer tail of) a wide
+        // character covers both of its cells — a one-cell cursor would
+        // visually chop 全角 glyphs in half.
+        let cursorSpan = cursorCellSpan(in: snapshot)
+        if let cursor = snapshot.cursor, let cursorSpan {
+            drawCursor(cursor, span: cursorSpan, in: ctx, snapshot: snapshot)
         }
 
         // Pass 3: text and decorations. CoreText draws with a y-up
@@ -357,7 +369,7 @@ final class TerminalGridUIView: UIView {
                 // A block cursor repaints its cell; flip the glyph to the
                 // background color for contrast.
                 if let cursor = snapshot.cursor, cursor.style == .block,
-                   cursor.x == x, cursor.y == y {
+                   let span = cursorSpan, span.x == x, cursor.y == y {
                     fg = colors.background ?? snapshot.background
                 }
 
@@ -423,15 +435,37 @@ final class TerminalGridUIView: UIView {
         return CTLineCreateWithAttributedString(attributed)
     }
 
+    /// The cell span the cursor visually occupies: the base cell x and the
+    /// number of cells (2 for wide characters). A cursor reported on a
+    /// spacer tail is normalized back to the wide character's base cell.
+    private func cursorCellSpan(
+        in snapshot: TerminalSnapshot
+    ) -> (x: Int, cells: Int)? {
+        guard let cursor = snapshot.cursor else { return nil }
+        guard cursor.y >= 0, cursor.y < snapshot.cells.count else {
+            return (cursor.x, 1)
+        }
+        let row = snapshot.cells[cursor.y]
+        var x = cursor.x
+        guard x >= 0, x < row.count else { return (cursor.x, 1) }
+        if row[x].width == 0, x > 0 {
+            x -= 1
+        }
+        return (x, row[x].width == 2 ? 2 : 1)
+    }
+
     private func drawCursor(
-        _ cursor: TerminalSnapshot.Cursor, in ctx: CGContext, snapshot: TerminalSnapshot
+        _ cursor: TerminalSnapshot.Cursor,
+        span: (x: Int, cells: Int),
+        in ctx: CGContext,
+        snapshot: TerminalSnapshot
     ) {
         let cellW = metrics.cellSize.width
         let cellH = metrics.cellSize.height
         let color = cursor.color ?? snapshot.foreground
         let frame = CGRect(
-            x: CGFloat(cursor.x) * cellW, y: CGFloat(cursor.y) * cellH,
-            width: cellW, height: cellH)
+            x: CGFloat(span.x) * cellW, y: CGFloat(cursor.y) * cellH,
+            width: cellW * CGFloat(span.cells), height: cellH)
         ctx.setFillColor(color.cgColor())
         switch cursor.style {
         case .block:
@@ -439,7 +473,7 @@ final class TerminalGridUIView: UIView {
         case .bar:
             ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: 2, height: cellH))
         case .underline:
-            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - 2, width: cellW, height: 2))
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - 2, width: frame.width, height: 2))
         case .blockHollow:
             ctx.setStrokeColor(color.cgColor())
             ctx.stroke(frame.insetBy(dx: 0.5, dy: 0.5), width: 1)

@@ -66,6 +66,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Rendering/TerminalGridView.swift` | CoreTextによるセルグリッド描画+入力の保存状態(preedit等) |
 | `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
+| `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印) |
 | `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
@@ -196,8 +197,18 @@ CoreText が自動でヒラギノ等に**フォールバック**してくれる(
   ターミナルは打った通りのバイトを受け取らなければならない
 - フォーカス喪失(`resignFirstResponder`)時は変換を**キャンセル**する
   (確定送信すると、ユーザーが確定していない文字列が送られてしまうため)
-- ハードウェアキーボードの矢印/Escは非変換中のみ `UIKeyCommand` で
+- ハードウェアキーボードの矢印/Esc/Tabは非変換中のみ `UIKeyCommand` で
   エスケープシーケンスに変換。`insertText` の `\n`→`\r` 変換も継続(PTYの改行はCR)
+
+**Ctrl修飾キー**(2系統):
+
+- ハードウェア: `pressesBegan` でCtrl押下の生キーイベントを捕まえ、
+  制御バイト(`文字 & 0x1f`。Ctrl+C=0x03)に変換して送信。Cmd併用時と
+  IME変換中は素通しする
+- ソフトウェア: iOSキーボードにはCtrl/Esc/Tabが無いので、キーボード上部の
+  アクセサリバー(`TerminalKeyBar`、`inputAccessoryView`)で提供する。
+  Ctrlは**スティッキー**(タップで武装→次の1文字を制御バイト化して解除)。
+  Ctrl+Space=NUL、Ctrl+?=DELなど記号系もマッピング済み
 
 ## 5. SSH層(SSHConnection)
 
@@ -291,7 +302,8 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 
 | 項目 | 現状 | 方針 |
 |---|---|---|
-| IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、Ctrl修飾キー、音声入力、preeditの右端折り返し |
+| IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、音声入力、preeditの右端折り返し |
+| Ctrl修飾キー | 実装済み: ハードウェア(pressesBegan)+ソフトウェア(キーバーのスティッキーCtrl)。Esc/Tab/矢印もキーバーに搭載 | 対話的な動作確認、Option-as-Meta(Alt+キー→ESCプレフィックス) |
 | ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09) | known_hosts管理UI(記録の閲覧・削除)、鍵ローテーション時のUX |
 | 画面サイズ | 可変対応済み。ビューサイズ→列・行数を計算し、libghostty resize+`WindowChangeRequest` でリモートに伝搬(サーバー側PTYの追従をstty sizeで実証済み)。80×24は接続直後の初期値のみ | 回転・Split View・キーボード出現時の実機確認 |
 | スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |

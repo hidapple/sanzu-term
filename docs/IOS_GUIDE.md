@@ -457,6 +457,43 @@ first responderが `keyCommands` で「このキーを処理したい」と宣�
 
 (修飾キー(Ctrl+C等)もこの仕組みで取れるが未実装。IME層と一緒に整備する)
 
+### inputAccessoryView — キーボードに付属するバー
+
+```swift
+// TerminalGridView.swift
+override var inputAccessoryView: UIView? { keyBar }
+```
+
+first responderがこのプロパティでViewを返すと、**ソフトウェアキーボードの
+上端にくっついて一緒にスライドするバー**になる(高さは自分で決める)。
+iOSキーボードに存在しないターミナル必須キー(Esc / Tab / Ctrl / 矢印)を
+ここで提供している(`Sources/Input/TerminalKeyBar.swift`)。
+
+- `UIInputView(inputViewStyle: .keyboard)` を親クラスにすると、
+  キーボードと同じ背景ブラーが自動で付き、見た目が馴染む
+- Ctrlキーは物理キーボードのように押しっぱなしにできないので、
+  **スティッキー方式**(タップで武装→次の1文字に適用して自動解除)。
+  ボタンの点灯状態は `isSelected` + `configurationUpdateHandler` で表現
+- ボタンのアクションは古い`#selector`ではなく `UIAction { }` クロージャで登録
+  (UIKitの近代的スタイル)
+
+### pressesBegan — ハードウェアキーの生イベント
+
+```swift
+// TerminalGridView.swift
+override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    // press.key?.modifierFlags に .control が入っていたら制御バイトに変換
+}
+```
+
+`insertText` に届くのは「文字」だけで、**Ctrl+C のような修飾キー組み合わせは
+文字にならない**(iOSはCtrlをテキスト入力の一部として扱わない)。
+`pressesBegan` はテキスト化される前の物理キーイベント(`UIPress` / `UIKey`)を
+受け取れるオーバーライドポイントで、ここでCtrl組み合わせを検出して
+制御バイト(`文字 & 0x1f`)に変換する。処理したイベントは `super` に渡さない
+ことで、後段のテキスト処理との二重発火を防ぐ。Cmd併用(システムショートカット)と
+IME変換中は `super` に流して邪魔しない。
+
 ### UITapGestureRecognizer — タッチの解釈
 
 ```swift

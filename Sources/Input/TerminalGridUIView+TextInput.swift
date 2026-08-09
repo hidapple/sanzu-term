@@ -38,6 +38,12 @@ extension TerminalGridUIView: UITextInput {
         // Commit: end composition (overlay disappears) and send for real.
         // The remote's echo-back repaints the text into the grid.
         preedit = nil
+        // Sticky Ctrl from the key bar turns this character into its
+        // control byte (and disarms either way).
+        if stickyCtrl, let control = applyStickyCtrl(to: text) {
+            onInput?(control)
+            return
+        }
         // The software keyboard's return key arrives as "\n"; a PTY expects CR.
         onInput?(text.replacingOccurrences(of: "\n", with: "\r"))
     }

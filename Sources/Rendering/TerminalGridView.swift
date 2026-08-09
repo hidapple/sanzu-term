@@ -119,6 +119,64 @@ final class TerminalGridUIView: UIView {
 
     override var canBecomeFirstResponder: Bool { onInput != nil }
 
+    // MARK: Ctrl handling and the software key bar
+
+    /// Armed by the key bar's Ctrl button: the next typed character is
+    /// converted to its control byte (see `insertText`).
+    var stickyCtrl = false
+
+    private lazy var keyBar: TerminalKeyBar = {
+        let bar = TerminalKeyBar()
+        bar.onKey = { [weak self] sequence in self?.onInput?(sequence) }
+        bar.onCtrlToggle = { [weak self] armed in self?.stickyCtrl = armed }
+        return bar
+    }()
+
+    override var inputAccessoryView: UIView? { keyBar }
+
+    /// Consume the sticky Ctrl: convert one character to its control byte.
+    /// Returns nil when the character has no control mapping.
+    func applyStickyCtrl(to text: String) -> String? {
+        stickyCtrl = false
+        keyBar.isCtrlArmed = false
+        guard let byte = Self.controlByte(for: text) else { return nil }
+        return String(UnicodeScalar(byte))
+    }
+
+    /// ASCII control byte for a typed character (Ctrl+C → 0x03).
+    /// Covers letters, @[\]^_, space (NUL), and ? (DEL).
+    static func controlByte(for text: String) -> UInt8? {
+        guard text.unicodeScalars.count == 1,
+              let scalar = text.unicodeScalars.first, scalar.isASCII
+        else { return nil }
+        switch scalar.value {
+        case 0x3f: return 0x7f              // Ctrl+? = DEL
+        case 0x20: return 0x00              // Ctrl+Space = NUL
+        case 0x40...0x5f: return UInt8(scalar.value & 0x1f)
+        case 0x61...0x7a: return UInt8(scalar.value & 0x1f)
+        default: return nil
+        }
+    }
+
+    /// Hardware keyboard Ctrl combos never reach insertText as control
+    /// bytes; intercept the raw key press and translate.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard !isComposing else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        for press in presses {
+            guard let key = press.key else { continue }
+            let mods = key.modifierFlags
+            if mods.contains(.control), !mods.contains(.command),
+               let byte = Self.controlByte(for: key.charactersIgnoringModifiers) {
+                onInput?(String(UnicodeScalar(byte)))
+                return // handled: skip super so no duplicate text event
+            }
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
     override func resignFirstResponder() -> Bool {
         // Losing focus cancels composition; committing on blur would send
         // text the user never confirmed.
@@ -157,6 +215,9 @@ final class TerminalGridUIView: UIView {
             (UIKeyCommand.inputRightArrow, "\u{1b}[C"),
             (UIKeyCommand.inputLeftArrow, "\u{1b}[D"),
             (UIKeyCommand.inputEscape, "\u{1b}"),
+            // Hardware Tab: claimed here so iPadOS focus navigation
+            // doesn't steal it from the shell.
+            ("\t", "\t"),
         ]
         return keys.map { input, sequence in
             let command = UIKeyCommand(

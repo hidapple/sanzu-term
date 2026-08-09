@@ -228,6 +228,13 @@ SSHは1本のTCP接続の上に複数の「チャネル」を多重化できる�
 PTY(擬似端末)要求は「こちらは人間が使う端末です」という宣言。
 これがあるとリモート側でエコーバックや行編集が有効になり、シェルは対話モードで起動する。
 
+**リサイズの伝搬**: グリッドビューが `layoutSubviews` でセル数を計算し
+(同一サイズの再レイアウトは前回値ガードで報告しない)、
+`TerminalSessionModel.setGridSize` が①`ghostty_terminal_resize`(ローカルの
+画面状態をリフロー)と②`SSHConnection.resize`(`WindowChangeRequest` 送信)を行う。
+サーバーはPTYのサイズを変えてシェルにSIGWINCHを届け、vim等が再レイアウトする。
+接続時のPTYは80×24で始まり、最初のレイアウト報告で実サイズに合う。
+
 ### 5.3 認証まわり
 
 - `SingleShotAuthDelegate`: 設定された認証情報(パスワード or ed25519鍵)を**1回だけ**
@@ -286,7 +293,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 |---|---|---|
 | IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、Ctrl修飾キー、音声入力、preeditの右端折り返し |
 | ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09) | known_hosts管理UI(記録の閲覧・削除)、鍵ローテーション時のUX |
-| 画面サイズ | 80×24 固定 | ビューサイズから列・行数を計算し、リサイズ時に `WindowChangeRequest` を送る |
+| 画面サイズ | 可変対応済み。ビューサイズ→列・行数を計算し、libghostty resize+`WindowChangeRequest` でリモートに伝搬(サーバー側PTYの追従をstty sizeで実証済み)。80×24は接続直後の初期値のみ | 回転・Split View・キーボード出現時の実機確認 |
 | スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |
 | 描画性能 | CPU全面再描画 | 実用上問題が出たらMetal+グリフアトラス+dirty tracking差分描画へ。TerminalSnapshot境界の下だけ差し替え |
 | ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |

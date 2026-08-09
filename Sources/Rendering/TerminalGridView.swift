@@ -7,6 +7,9 @@ struct TerminalGridView: UIViewRepresentable {
     var snapshot: TerminalSnapshot?
     /// Called with bytes the user typed; nil disables input handling.
     var onInput: ((String) -> Void)?
+    /// Reports how many cells fit whenever the layout size changes:
+    /// (cols, rows, cell size in device pixels).
+    var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
 
     func makeUIView(context: Context) -> TerminalGridUIView {
         TerminalGridUIView()
@@ -15,6 +18,7 @@ struct TerminalGridView: UIViewRepresentable {
     func updateUIView(_ view: TerminalGridUIView, context: Context) {
         view.snapshot = snapshot
         view.onInput = onInput
+        view.onGridSizeChange = onGridSizeChange
     }
 }
 
@@ -35,8 +39,25 @@ final class TerminalGridUIView: UIView {
     }
 
     var onInput: ((String) -> Void)?
+    var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
 
     private let metrics = FontMetrics(size: 14)
+    private var lastReportedGrid: (cols: Int, rows: Int) = (0, 0)
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Report the cell grid that fits the new bounds; the session
+        // resizes the terminal and remote PTY to match. Deduped so
+        // repeated layout passes at the same size stay silent.
+        let cols = Int(bounds.width / metrics.cellSize.width)
+        let rows = Int(bounds.height / metrics.cellSize.height)
+        guard cols >= 2, rows >= 2, (cols, rows) != lastReportedGrid else { return }
+        lastReportedGrid = (cols, rows)
+        let scale = window?.screen.scale ?? 2
+        onGridSizeChange?(cols, rows, (
+            width: Int(metrics.cellSize.width * scale),
+            height: Int(metrics.cellSize.height * scale)))
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

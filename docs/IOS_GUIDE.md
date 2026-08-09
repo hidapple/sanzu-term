@@ -107,29 +107,29 @@ SwiftUIは既定で全Viewをセーフエリア内に収めるが、背景色ま
 `Color` が単なる色値ではなく**Viewとしても振る舞う**(領域を塗りつぶす矩形になる)のも
 SwiftUIの特徴で、ZStackの背景レイヤーとして常套手段。
 
-### ScrollView
+### グリッドはスクロールせず画面を埋める(現行設計)
+
+初期実装ではグリッドが80×24固定だったため `ScrollView([.horizontal, .vertical])` +
+`.fixedSize()`(親の提案サイズを無視して理想サイズを主張するモディファイア)で
+はみ出しをスクロールさせていた。画面サイズ可変対応後は逆転し、
+**グリッドが与えられた領域いっぱいに広がり、そこに入るセル数を端末側が採用する**:
 
 ```swift
-// ContentView.swift
-ScrollView([.horizontal, .vertical]) {
-    TerminalGridView(...)
-        .fixedSize()
-        .padding()
-}
+// ContentView.swift (TerminalScreen)
+TerminalGridView(
+    snapshot: ...,
+    onGridSizeChange: { cols, rows, cellPx in
+        session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
+    })
 ```
 
-- 引数は許可するスクロール軸。既定は縦のみで、ここでは**縦横両方**
-  (80列のグリッドが画面幅に収まらないときに横スクロールできるように)
-- 中身のViewは「自分の理想サイズ」で置かれ、はみ出した分がスクロール可能になる
-- 類似品との使い分け: 行数が多いリストなら、画面外の行を作らない遅延生成の
-  `List` / `LazyVStack` を使う。ここは単一の巨大Viewなので素の `ScrollView` でよい
+サイズ変化の検出はUIKit側の `layoutSubviews`(ビューのサイズが変わるたびに
+呼ばれるレイアウトフック)で行い、`列数 = 幅÷セル幅` を計算してコールバックする。
+同じサイズでの再レイアウトは重複報告しないよう前回値でガードしている。
 
-### fixedSize — サイズ交渉への介入
-
-`.fixedSize()` は「**親の提案を無視して、自分の理想サイズを主張しろ**」というモディファイア。
-これが無いと、ScrollViewが「幅は画面まで」と提案してきたときにグリッドが潰される可能性がある。
-グリッドの理想サイズは後述の `intrinsicContentSize`(セル寸法×80×24)から来ており、
-`fixedSize` によってそれが絶対値として通る。
+キーボードの表示/非表示でも SwiftUI がセーフエリアを縮めてビューが小さくなる →
+同じ経路で行数が減る、という動きになる(端末アプリとして自然な挙動)。
+なおスクロールバック(過去の出力を遡る)は別機能として将来対応。
 
 ### Form / Section — 設定画面風UI
 

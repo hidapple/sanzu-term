@@ -129,6 +129,20 @@ final class SSHConnection: @unchecked Sendable {
         send(Array(text.utf8))
     }
 
+    /// Tell the remote PTY the terminal grid changed size (the server
+    /// delivers SIGWINCH so full-screen programs re-layout).
+    func resize(cols: Int, rows: Int) {
+        let channel = self.channel
+        channel.eventLoop.execute {
+            let event = SSHChannelRequestEvent.WindowChangeRequest(
+                terminalCharacterWidth: cols,
+                terminalRowHeight: rows,
+                terminalPixelWidth: 0,
+                terminalPixelHeight: 0)
+            channel.triggerUserOutboundEvent(event, promise: nil)
+        }
+    }
+
     func disconnect() {
         let group = self.group
         channel.eventLoop.execute { [channel] in

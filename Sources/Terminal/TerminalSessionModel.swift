@@ -40,8 +40,22 @@ final class TerminalSessionModel {
     /// key MISMATCH.
     @ObservationIgnored var autoTrustNewHostKeys = false
 
+    /// Initial grid size; the view reports its real size after the first
+    /// layout and the terminal + remote PTY resize to follow it.
     static let cols = 80
     static let rows = 24
+
+    /// Called by the grid view whenever the size it can display changes
+    /// (rotation, keyboard, Split View). Resizes the local terminal and
+    /// notifies the remote so the shell reflows.
+    func setGridSize(cols: Int, rows: Int, cellSizePx: (width: Int, height: Int)) {
+        guard let engine, cols >= 2, rows >= 2 else { return }
+        engine.resize(
+            cols: UInt16(cols), rows: UInt16(rows),
+            cellWidthPx: UInt32(cellSizePx.width), cellHeightPx: UInt32(cellSizePx.height))
+        connection?.resize(cols: cols, rows: rows)
+        snapshot = engine.snapshot()
+    }
 
     func respondToHostKeyPrompt(accept: Bool) {
         guard let prompt = hostKeyPrompt else { return }

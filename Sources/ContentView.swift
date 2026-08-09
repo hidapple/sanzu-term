@@ -21,13 +21,16 @@ private struct TerminalScreen: View {
         ZStack {
             Color(cgColor: (session.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
                 .ignoresSafeArea()
-            ScrollView([.horizontal, .vertical]) {
-                TerminalGridView(
-                    snapshot: session.snapshot,
-                    onInput: { session.send($0) })
-                .fixedSize()
-                .padding()
-            }
+            // The grid fills the safe area; layout changes (rotation,
+            // keyboard, Split View) report a new cols x rows and the
+            // terminal resizes to fit. No scrolling: the grid IS the
+            // viewport (scrollback comes later).
+            TerminalGridView(
+                snapshot: session.snapshot,
+                onInput: { session.send($0) },
+                onGridSizeChange: { cols, rows, cellPx in
+                    session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
+                })
         }
     }
 }

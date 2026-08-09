@@ -67,6 +67,12 @@ final class TerminalEngine {
         ghostty_terminal_free(terminal)
     }
 
+    /// Resize the terminal grid. The primary screen reflows; libghostty
+    /// also emits size reports to the shell where protocol requires.
+    func resize(cols: UInt16, rows: UInt16, cellWidthPx: UInt32, cellHeightPx: UInt32) {
+        ghostty_terminal_resize(terminal, cols, rows, cellWidthPx, cellHeightPx)
+    }
+
     /// Feed raw VT bytes (e.g. SSH output) into the terminal.
     func feed(_ bytes: [UInt8]) {
         bytes.withUnsafeBufferPointer { buf in

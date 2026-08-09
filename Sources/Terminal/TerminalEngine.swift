@@ -13,6 +13,11 @@ final class TerminalEngine {
     private var rowIterator: GhosttyRenderStateRowIterator
     private var rowCells: GhosttyRenderStateRowCells
 
+    /// Bytes the terminal wants sent back to the process (query responses
+    /// like DA1/DSR). Fires synchronously during `feed`; forward to the pty
+    /// (SSH channel) or shells hang waiting for answers.
+    var onResponse: (([UInt8]) -> Void)?
+
     init?(cols: UInt16, rows: UInt16) {
         var terminal: GhosttyTerminal? = nil
         guard ghostty_terminal_new(nil, &terminal, cols, rows) == GHOSTTY_SUCCESS,
@@ -41,6 +46,18 @@ final class TerminalEngine {
         self.renderState = state
         self.rowIterator = iterator
         self.rowCells = cells
+
+        ghostty_terminal_set(
+            terminal, GHOSTTY_TERMINAL_OPT_USERDATA,
+            Unmanaged.passUnretained(self).toOpaque())
+        let writePty: GhosttyTerminalWritePtyFn = { _, userdata, data, len in
+            guard let userdata, let data, len > 0 else { return }
+            let engine = Unmanaged<TerminalEngine>.fromOpaque(userdata).takeUnretainedValue()
+            engine.onResponse?(Array(UnsafeBufferPointer(start: data, count: len)))
+        }
+        ghostty_terminal_set(
+            terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+            unsafeBitCast(writePty, to: UnsafeRawPointer.self))
     }
 
     deinit {

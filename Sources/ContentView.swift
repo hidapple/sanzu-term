@@ -1,93 +1,110 @@
 import SwiftUI
-import Observation
 
-/// Demo screen for the rendering layer: feeds a VT showcase into
-/// `TerminalEngine` and draws it with `TerminalGridView`. A clock in the
-/// top-right corner updates every second to exercise the snapshot loop.
-/// Real input (SSH, IME) comes in later layers.
+/// Entry screen: SSH connection form, then the live terminal.
 struct ContentView: View {
-    @State private var model = TerminalDemoModel()
-    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @State private var session = TerminalSessionModel()
 
     var body: some View {
-        ZStack {
-            Color(cgColor: (model.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
-                .ignoresSafeArea()
-            ScrollView([.horizontal, .vertical]) {
-                TerminalGridView(snapshot: model.snapshot)
-                    .fixedSize()
-                    .padding()
-            }
+        switch session.state {
+        case .connected:
+            TerminalScreen(session: session)
+        default:
+            ConnectForm(session: session)
         }
-        .onAppear { model.start() }
-        .onReceive(clock) { _ in model.tick() }
     }
 }
 
-@Observable
-final class TerminalDemoModel {
-    private(set) var snapshot: TerminalSnapshot?
-    @ObservationIgnored private var engine: TerminalEngine?
-    @ObservationIgnored
-    private let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
+private struct TerminalScreen: View {
+    var session: TerminalSessionModel
 
-    func start() {
-        guard engine == nil, let engine = TerminalEngine(cols: 80, rows: 24) else { return }
-        self.engine = engine
-        engine.feed(Self.demoFeed())
-        tick()
-    }
-
-    func tick() {
-        guard let engine else { return }
-        let time = timeFormatter.string(from: Date())
-        // Save cursor, stamp the clock into the top-right corner, restore.
-        engine.feed("\u{1b}7\u{1b}[1;73H\u{1b}[1;33m\(time)\u{1b}[0m\u{1b}8")
-        snapshot = engine.snapshot()
-    }
-
-    private static func demoFeed() -> String {
-        let e = "\u{1b}"
-        var s = ""
-        s += "\(e)[1;35mSanzuTerm\(e)[0m \(e)[2mlibghostty-vt render state → CoreText cell grid\(e)[0m\r\n"
-        s += "\r\n"
-
-        s += "ANSI 16  : "
-        for i in 0..<8 { s += "\(e)[4\(i)m  " }
-        s += "\(e)[0m "
-        for i in 0..<8 { s += "\(e)[10\(i)m  " }
-        s += "\(e)[0m\r\n"
-
-        s += "256色    : "
-        for i in stride(from: 16, to: 232, by: 6) { s += "\(e)[48;5;\(i)m " }
-        s += "\(e)[0m\r\n"
-
-        s += "TrueColor: "
-        for i in 0..<60 {
-            let r = 40 + i * 215 / 59
-            let b = 255 - i * 215 / 59
-            s += "\(e)[48;2;\(r);80;\(b)m "
+    var body: some View {
+        ZStack {
+            Color(cgColor: (session.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
+                .ignoresSafeArea()
+            ScrollView([.horizontal, .vertical]) {
+                TerminalGridView(
+                    snapshot: session.snapshot,
+                    onInput: { session.send($0) })
+                .fixedSize()
+                .padding()
+            }
         }
-        s += "\(e)[0m\r\n"
-        s += "\r\n"
+    }
+}
 
-        s += "スタイル : \(e)[1mbold\(e)[0m \(e)[3mitalic\(e)[0m \(e)[4munderline\(e)[0m "
-        s += "\(e)[9mstrike\(e)[0m \(e)[7m inverse \(e)[0m \(e)[2mfaint\(e)[0m "
-        s += "\(e)[1;4;31mまとめて\(e)[0m\r\n"
+private struct ConnectForm: View {
+    var session: TerminalSessionModel
 
-        s += "日本語   : こんにちは、世界 👻 全角(ワイド)と半角の混在テスト\r\n"
-        s += "\r\n"
+    @State private var host = ""
+    @State private var port = "22"
+    @State private var username = ""
+    @State private var password = ""
 
-        s += "罫線     : ┌─────────────┐\r\n"
-        s += "           │ 箱の中身 OK │\r\n"
-        s += "           └─────────────┘\r\n"
-        s += "\r\n"
+    var body: some View {
+        Form {
+            Section("接続先") {
+                TextField("ホスト", text: $host)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                TextField("ポート", text: $port)
+                    .keyboardType(.numberPad)
+                TextField("ユーザー名", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("パスワード", text: $password)
+            }
+            Section {
+                Button(session.state == .connecting ? "接続中…" : "接続") {
+                    connectFromForm()
+                }
+                .disabled(session.state == .connecting || host.isEmpty || username.isEmpty)
+            }
+            if case .failed(let message) = session.state {
+                Section("エラー") {
+                    Text(message)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .onAppear(perform: autoConnectFromDevConfig)
+    }
 
-        s += "\(e)[1;32muser@ipad\(e)[0m:\(e)[1;34m~/dev/sanzu-term\(e)[0m$ "
-        return s
+    private func connectFromForm() {
+        session.connect(config: SSHConnectionConfig(
+            host: host,
+            port: Int(port) ?? 22,
+            username: username,
+            auth: .password(password),
+            cols: TerminalSessionModel.cols,
+            rows: TerminalSessionModel.rows))
+    }
+
+    /// Dev-only shortcut: SANZU_DEV_SSH points at a JSON file
+    /// {"host":..,"port":..,"user":..,"keyPath":..} with an unencrypted
+    /// ed25519 key. Lets CLI-driven simulator runs connect to a local test
+    /// sshd without touching the form. No-op when the variable is unset.
+    private func autoConnectFromDevConfig() {
+        struct DevConfig: Decodable {
+            var host: String
+            var port: Int
+            var user: String
+            var keyPath: String
+        }
+        guard session.state == .disconnected,
+              let path = ProcessInfo.processInfo.environment["SANZU_DEV_SSH"],
+              let data = FileManager.default.contents(atPath: path),
+              let config = try? JSONDecoder().decode(DevConfig.self, from: data),
+              let pem = try? String(contentsOfFile: config.keyPath, encoding: .utf8),
+              let key = try? OpenSSHPrivateKey.parseEd25519(pem: pem)
+        else { return }
+        session.connect(config: SSHConnectionConfig(
+            host: config.host,
+            port: config.port,
+            username: config.user,
+            auth: .ed25519Key(key),
+            cols: TerminalSessionModel.cols,
+            rows: TerminalSessionModel.rows))
     }
 }

@@ -10,10 +10,12 @@ iPad向けのネイティブSSHクライアント(開発初期)。
 |---|---|---|
 | VT(端末エミュレーション) | [libghostty-vt](https://libghostty.tip.ghostty.org/)(Ghosttyから抽出されたCライブラリ) | ✅ 組み込み済み |
 | 描画 | 自作(まずCoreText、将来Metal化)。libghostty-vtのrender state APIを使う | ✅ CoreText版 |
-| SSH | SwiftNIO SSH(予定) | 未着手 |
-| 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする | 未着手 |
+| SSH | SwiftNIO SSH 0.15.0。パスワード / ed25519鍵認証、PTY+シェル | ✅ v1 |
+| 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする | 暫定(UIKeyInput) |
 
-現状はセルグリッド描画まで:`TerminalEngine`(`Sources/Terminal/`)がlibghostty-vtのrender state APIで画面を`TerminalSnapshot`(値型)に読み出し、`TerminalGridView`(`Sources/Rendering/`)がCoreTextでセルグリッドを描画する。色(16/256/TrueColor)・スタイル(bold/italic/underline/strike/inverse/faint)・全角ワイドセル・絵文字・カーソルをiPadシミュレータで確認済み。`ContentView`はデモ用VTシーケンスを流し、右上の時計を毎秒更新してスナップショット再生成を確認している。描画バックエンドは`TerminalSnapshot`境界で分離してあり、Metal化はエンジンに手を入れずに差し替え可能。
+現状はSSH経由で実際にシェルが使えるところまで:接続フォーム(パスワード認証)または `SANZU_DEV_SSH` 環境変数のdev設定(ed25519鍵認証、`Sources/ContentView.swift` 参照)で接続し、リモートのシェルがそのまま描画される。`TerminalEngine` はlibghostty-vtの `write_pty` コールバック(DA1等のクエリ応答)をSSH送信に配線済みで、fishのような問い合わせの多いシェルもハングしない。キーボードは `UIKeyInput` の暫定実装(ASCIIと矢印キーのみ。IMEは未対応、本命の `UITextInput` 実装で置き換える)。ホスト鍵検証は未実装(accept-all、`SSHConnection.swift` にTODO)。
+
+描画の仕組み:`TerminalEngine`(`Sources/Terminal/`)がlibghostty-vtのrender state APIで画面を`TerminalSnapshot`(値型)に読み出し、`TerminalGridView`(`Sources/Rendering/`)がCoreTextでセルグリッドを描画する。色(16/256/TrueColor)・スタイル(bold/italic/underline/strike/inverse/faint)・全角ワイドセル・絵文字・カーソルをiPadシミュレータで確認済み。`ContentView`はデモ用VTシーケンスを流し、右上の時計を毎秒更新してスナップショット再生成を確認している。描画バックエンドは`TerminalSnapshot`境界で分離してあり、Metal化はエンジンに手を入れずに差し替え可能。
 
 ## 開発環境
 

@@ -6,6 +6,10 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+packages:
+  swift-nio-ssh:
+    url: https://github.com/apple/swift-nio-ssh
+    exactVersion: 0.15.0
 targets:
   SanzuTerm:
     type: application
@@ -15,6 +19,8 @@ targets:
     dependencies:
       - framework: Vendor/ghostty-vt.xcframework
         embed: false
+      - package: swift-nio-ssh
+        product: NIOSSH
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hidapple.sanzuterm

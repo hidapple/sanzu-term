@@ -5,6 +5,8 @@ import CoreText
 /// SwiftUI wrapper for the cell grid renderer.
 struct TerminalGridView: UIViewRepresentable {
     var snapshot: TerminalSnapshot?
+    /// Called with bytes the user typed; nil disables input handling.
+    var onInput: ((String) -> Void)?
 
     func makeUIView(context: Context) -> TerminalGridUIView {
         TerminalGridUIView()
@@ -12,6 +14,7 @@ struct TerminalGridView: UIViewRepresentable {
 
     func updateUIView(_ view: TerminalGridUIView, context: Context) {
         view.snapshot = snapshot
+        view.onInput = onInput
     }
 }
 
@@ -31,16 +34,57 @@ final class TerminalGridUIView: UIView {
         }
     }
 
+    var onInput: ((String) -> Void)?
+
     private let metrics = FontMetrics(size: 14)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = true
         contentMode = .redraw
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap)))
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    // MARK: Keyboard input (interim)
+    //
+    // UIKeyInput is a stopgap so the terminal is usable before the real
+    // UITextInput/IME layer lands: ASCII and hardware keys work, but
+    // Japanese conversion goes uncomposed. Do not grow this into a text
+    // system — replace it.
+
+    override var canBecomeFirstResponder: Bool { onInput != nil }
+
+    @objc private func didTap() {
+        becomeFirstResponder()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let keys: [(String, String)] = [
+            (UIKeyCommand.inputUpArrow, "\u{1b}[A"),
+            (UIKeyCommand.inputDownArrow, "\u{1b}[B"),
+            (UIKeyCommand.inputRightArrow, "\u{1b}[C"),
+            (UIKeyCommand.inputLeftArrow, "\u{1b}[D"),
+            (UIKeyCommand.inputEscape, "\u{1b}"),
+        ]
+        return keys.map { input, sequence in
+            let command = UIKeyCommand(
+                action: #selector(didPressKeyCommand),
+                input: input,
+                propertyList: ["seq": sequence])
+            // Let repeated arrow presses through without menu interception.
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func didPressKeyCommand(_ sender: UIKeyCommand) {
+        if let dict = sender.propertyList as? [String: String], let seq = dict["seq"] {
+            onInput?(seq)
+        }
     }
 
     override var intrinsicContentSize: CGSize {
@@ -225,6 +269,19 @@ private struct FontMetrics {
         case (false, true): italic
         case (true, true): boldItalic
         }
+    }
+}
+
+extension TerminalGridUIView: UIKeyInput {
+    var hasText: Bool { true }
+
+    func insertText(_ text: String) {
+        // The software keyboard's return key arrives as "\n"; a PTY expects CR.
+        onInput?(text.replacingOccurrences(of: "\n", with: "\r"))
+    }
+
+    func deleteBackward() {
+        onInput?("\u{7f}")
     }
 }
 

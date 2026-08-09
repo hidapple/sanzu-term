@@ -1,0 +1,436 @@
+# iOS開発ガイド — このリポジトリで使っているコンポーネント
+
+SanzuTermのコードに登場するiOS特有のコンポーネント・概念を、登場箇所とセットで解説する。
+一般的なプログラミング知識(struct/enum/クロージャ等)は前提とし、
+「iOSをやったことがないと分からないもの」に絞る。
+実装全体の設計は [ARCHITECTURE.md](ARCHITECTURE.md) を参照。
+
+対象コード: `Sources/SanzuTermApp.swift` / `Sources/ContentView.swift` /
+`Sources/Rendering/TerminalGridView.swift` / `Sources/Input/`
+
+---
+
+## 1. アプリの起動構造
+
+```swift
+// SanzuTermApp.swift — これがアプリ全体の入口
+@main
+struct SanzuTermApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+    }
+}
+```
+
+- **`@main`** — プログラムのエントリポイント指定。`main()` 関数を書く代わりにこの属性を付ける
+- **`App`** — アプリ全体を表すprotocol。「このアプリはどんなシーン(画面のまとまり)を持つか」を宣言する
+- **`Scene` / `WindowGroup`** — シーンは「ウィンドウ1枚ぶんのUI」の単位。
+  `WindowGroup` は「このUIのウィンドウを複数開けてよい」という宣言で、
+  iPadではSplit View / Stage Managerで同じアプリを2窓開ける形になる。
+  **将来「複数のSSH接続を別ウィンドウで」をやるときはここが効いてくる**
+- ここには他に設定画面用の `Settings`、メニューバー用の `MenuBarExtra`(macOS)などが入りうる
+
+昔のiOSアプリ(UIKit時代)は `AppDelegate` / `SceneDelegate` というクラスに
+ライフサイクルコールバックを書いていた。SwiftUIの `App` はその宣言的な置き換え。
+古い記事を読むときはこの対応を知っておくと迷わない。
+
+## 2. SwiftUIの動作モデル — 「Viewは画面の記述であって画面そのものではない」
+
+UIKitでは `UIView` はオブジェクトで、`label.text = "..."` のように**ミューテート**する。
+SwiftUIの `View` structは**画面がどうあるべきかの記述(設計図)**で、毎回作り直される。
+
+```
+状態が変わる → body が再評価される → 前回の記述と差分を取る → 実画面に最小限の変更を適用
+```
+
+つまり `ContentView` の `body` は1回だけ呼ばれるのではなく、**依存する状態が変わるたびに
+何度でも呼ばれる**。だからbodyは軽く、副作用なしでなければならない。
+Reactの仮想DOMと同じ考え方。
+
+### モディファイアチェーン
+
+```swift
+// ContentView.swift
+TerminalGridView(snapshot: session.snapshot, onInput: { session.send($0) })
+    .fixedSize()
+    .padding()
+```
+
+`.fixedSize()` や `.padding()` は**モディファイア**。元のViewを変更するのではなく、
+**元のViewを包んだ新しいViewを返す**。そのため**順番に意味がある**:
+
+```swift
+Text("hi").padding().background(Color.red)   // 余白ごと赤くなる
+Text("hi").background(Color.red).padding()   // 文字部分だけ赤、その外に余白
+```
+
+### レイアウトの基本原理
+
+SwiftUIのレイアウトは「親がサイズを提案 → 子が自分のサイズを決めて返答 → 親が配置する」
+という交渉プロトコル。後述の `fixedSize` や `intrinsicContentSize` はこの交渉への介入。
+
+## 3. レイアウトコンポーネント詳解
+
+### ZStack — 重ね合わせ
+
+```swift
+// ContentView.swift (TerminalScreen)
+ZStack {
+    Color(...)              // 下のレイヤー: 背景色
+        .ignoresSafeArea()
+    ScrollView(...) { ... } // 上のレイヤー: ターミナル本体
+}
+```
+
+Stackファミリーは3種類:
+
+| コンポーネント | 並べる方向 |
+|---|---|
+| `HStack` | 横 |
+| `VStack` | 縦 |
+| `ZStack` | **奥行き**(最初の子が一番下) |
+
+ここでZStackを使っている理由: ターミナルのグリッドは80×24セルぶんの固定サイズしかなく、
+画面の余白部分にも端末の背景色を敷きたい。そこで「全画面の背景色レイヤー」の上に
+「スクロールするグリッド」を重ねている。
+
+### セーフエリアと ignoresSafeArea
+
+iPhoneのノッチ、iPadの角丸、下端のホームインジケータなど、
+**コンテンツを置くべきでない領域**を除いた部分を**セーフエリア**と呼ぶ。
+SwiftUIは既定で全Viewをセーフエリア内に収めるが、背景色まで避けてしまうと
+ノッチ周りだけ黒くならず不格好なので、背景の `Color` にだけ
+`.ignoresSafeArea()` を付けて画面の物理端まで塗り広げている。
+
+`Color` が単なる色値ではなく**Viewとしても振る舞う**(領域を塗りつぶす矩形になる)のも
+SwiftUIの特徴で、ZStackの背景レイヤーとして常套手段。
+
+### ScrollView
+
+```swift
+// ContentView.swift
+ScrollView([.horizontal, .vertical]) {
+    TerminalGridView(...)
+        .fixedSize()
+        .padding()
+}
+```
+
+- 引数は許可するスクロール軸。既定は縦のみで、ここでは**縦横両方**
+  (80列のグリッドが画面幅に収まらないときに横スクロールできるように)
+- 中身のViewは「自分の理想サイズ」で置かれ、はみ出した分がスクロール可能になる
+- 類似品との使い分け: 行数が多いリストなら、画面外の行を作らない遅延生成の
+  `List` / `LazyVStack` を使う。ここは単一の巨大Viewなので素の `ScrollView` でよい
+
+### fixedSize — サイズ交渉への介入
+
+`.fixedSize()` は「**親の提案を無視して、自分の理想サイズを主張しろ**」というモディファイア。
+これが無いと、ScrollViewが「幅は画面まで」と提案してきたときにグリッドが潰される可能性がある。
+グリッドの理想サイズは後述の `intrinsicContentSize`(セル寸法×80×24)から来ており、
+`fixedSize` によってそれが絶対値として通る。
+
+### Form / Section — 設定画面風UI
+
+```swift
+// ContentView.swift (ConnectForm)
+Form {
+    Section("接続先") {
+        TextField("ホスト", text: $host)
+        ...
+    }
+    Section { Button(...) }
+    if case .failed(let message) = session.state {
+        Section("エラー") { Text(message) }
+    }
+}
+```
+
+`Form` は「iOSの設定アプリ風の見た目」を丸ごとくれるコンテナ。
+角丸のグループ、行間の罫線、ラベル配置などのスタイリングを全部OSに任せられる。
+`Section` はその中の視覚的なまとまり(ヘッダ文字列付き)。
+
+注目: **`if` がUIの中に直接書ける**。SwiftUIのbodyは「result builder」という
+言語機能で解釈されるDSLで、`if` / `switch` / `ForEach` で条件付き・繰り返しUIを宣言できる。
+エラーSectionは失敗時だけ「存在する」——表示/非表示の切り替えではなく、
+UIツリーへの出現そのものが条件付きになる。
+
+## 4. 入力コンポーネント
+
+### TextField / SecureField と $(Binding)
+
+```swift
+@State private var host = ""
+...
+TextField("ホスト", text: $host)
+SecureField("パスワード", text: $password)
+```
+
+`$host` の `$` は **Binding** を取り出す記法。Bindingとは「読み+書きの両方向参照」で、
+TextFieldはユーザーの打鍵を `$host` 経由で `host` に**書き戻す**。
+(`host` と書けば値のコピー=読み専用、`$host` と書けば双方向、という使い分け)
+
+`SecureField` は入力が伏せ字になる版。パスワードマネージャ連携もOSが面倒を見る。
+
+### 入力の振る舞いを変えるモディファイア
+
+```swift
+TextField("ホスト", text: $host)
+    .textInputAutocapitalization(.never)  // 先頭を勝手に大文字化しない
+    .autocorrectionDisabled()             // 自動修正(スペルチェック)を切る
+    .keyboardType(.URL)                   // キーボード配列をURL向けに(./- が一等地に出る)
+```
+
+ホスト名・ユーザー名入力で必須の3点セット。付けないと「ubuntu」が「Ubuntu」に
+勝手に直されるといった、SSH接続フォームとして致命的な親切が発動する。
+`.keyboardType(.numberPad)`(ポート番号用)は数字だけのキーボードを出す。
+
+### Button
+
+```swift
+Button(session.state == .connecting ? "接続中…" : "接続") {
+    connectFromForm()   // trailing closureがタップ時のアクション
+}
+.disabled(session.state == .connecting || host.isEmpty || username.isEmpty)
+```
+
+`.disabled(条件)` で押せない状態にできる(見た目も自動でグレーアウト)。
+「接続中は押せない」「必須項目が空なら押せない」をここで宣言している。
+
+## 5. 状態管理 — 再描画は誰が起こすのか
+
+SwiftUIの再描画トリガーは「状態の変化」だけ。その状態の持ち方が2系統ある。
+
+### @State — View自身が持つ小さな状態
+
+```swift
+// ContentView.swift (ConnectForm)
+@State private var host = ""
+```
+
+Viewはstructで毎回作り直されるため、普通のプロパティでは値が保持できない。
+`@State` は「このViewの生存期間中、SwiftUI側のストレージに値を保持しろ」という指示。
+フォームの入力値のような**そのView限りの状態**に使う。
+
+`@State private var session = TerminalSessionModel()` のようにオブジェクトを
+入れると「このViewが生きている間、モデルを1個だけ作って保持」になる。
+
+### @Observable — モデルオブジェクトの監視
+
+```swift
+// TerminalSessionModel.swift
+@Observable
+final class TerminalSessionModel {
+    private(set) var state: State = .disconnected
+    private(set) var snapshot: TerminalSnapshot?
+    @ObservationIgnored private var engine: TerminalEngine?
+```
+
+`@Observable` はマクロで、プロパティアクセスに監視コードを織り込む。
+bodyの評価中に読まれたプロパティが記録され、**そのプロパティが変わったViewだけ**が
+再評価される(粒度はプロパティ単位。モデル全体ではない)。
+
+- `snapshot` に代入 → それを読んでいる `TerminalScreen` のbodyが再評価 → 画面更新。
+  SSH出力が届くたびにこれが起きている
+- `@ObservationIgnored` は監視対象から外す印。`engine` や `connection` は
+  UIが直接読まないので追跡不要(かつ追跡させると意味のない再描画の種になる)
+
+補足: 2023年以前のコードでは `ObservableObject` + `@Published` + `@StateObject` という
+旧世代の仕組みが使われている。古い記事を読むときは `@Observable` の前身と読み替える。
+
+### onAppear — ライフサイクルフック
+
+```swift
+.onAppear(perform: autoConnectFromDevConfig)
+```
+
+Viewが画面に現れたときに1回呼ばれる。dev用自動接続の発火点。
+対になる `.onDisappear` や、非同期処理用の `.task`(消えるとき自動キャンセル)もある。
+
+## 6. UIKitに降りる — UIViewRepresentable
+
+SwiftUIには「セルグリッドを自前のCoreTextコードで描く」ための低レベルAPIが無い
+(`Canvas` はあるがテキスト描画の細かい制御に向かない)。そこで旧来のUIKitの
+`UIView` を作り、SwiftUIに埋め込む。その橋が `UIViewRepresentable`:
+
+```swift
+// TerminalGridView.swift
+struct TerminalGridView: UIViewRepresentable {
+    var snapshot: TerminalSnapshot?
+    var onInput: ((String) -> Void)?
+
+    func makeUIView(context: Context) -> TerminalGridUIView {
+        TerminalGridUIView()          // ① 最初に1回だけ: インスタンス生成
+    }
+    func updateUIView(_ view: TerminalGridUIView, context: Context) {
+        view.snapshot = snapshot      // ② body再評価のたび: 状態をUIViewに流し込む
+        view.onInput = onInput
+    }
+}
+```
+
+ライフサイクルが重要: **`makeUIView` は1回、`updateUIView` は毎回**。
+SwiftUI側(毎回作り直る宣言の世界)とUIKit側(1個のオブジェクトをミューテートする世界)の
+変換点がここ。UIView側は `snapshot` の `didSet` で `setNeedsDisplay()` を呼び、再描画につなげる。
+
+(逆方向のイベント通知が複雑になる場合は `Coordinator` という仕組みを使うが、
+現状はクロージャ `onInput` を渡すだけで足りている)
+
+### UIView側の部品
+
+```swift
+// TerminalGridView.swift (TerminalGridUIView)
+final class TerminalGridUIView: UIView {
+    override func draw(_ rect: CGRect) { ... }
+```
+
+- **`draw(_:)`** — このViewのピクセルを自分で描くためのオーバーライドポイント。
+  OSが「再描画が必要」と判断したときに呼ばれる。**直接呼んではいけない**。
+  再描画してほしいときは `setNeedsDisplay()` で「汚れた」印を付けると、
+  次の画面更新サイクルでOSが `draw` を呼ぶ(汚れマークの集約により、
+  snapshot更新が連続しても描画は画面リフレッシュあたり1回に済む)
+- **`isOpaque = true`** — 「このViewは不透明」とOSに約束して合成を高速化
+- **`contentMode = .redraw`** — サイズ変更時に伸縮キャッシュではなく `draw` を呼び直させる
+- **`intrinsicContentSize`** — 「このViewの理想サイズ」を返すcomputed property。
+  セル寸法×80列×24行を返しており、SwiftUI側の `fixedSize()` がこの値を採用する。
+  グリッド寸法が変わったら `invalidateIntrinsicContentSize()` で再交渉を要求する
+
+## 7. キーボードとレスポンダチェーン
+
+### first responder — 「キー入力は誰に届くのか」
+
+iOSでは、キーボードイベントは**first responder**という役を持つ1個のオブジェクトに届く。
+テキスト欄をタップするとキーボードが出るのは、そのテキスト欄がfirst responderに
+なった結果である。自作Viewでキー入力を受けるには自分がその役を取りに行く:
+
+```swift
+// TerminalGridView.swift
+override var canBecomeFirstResponder: Bool { onInput != nil }  // 役を引き受けられるか
+
+@objc private func didTap() {
+    becomeFirstResponder()   // タップされたら役を取りに行く → キーボードが出る
+}
+```
+
+「responder」の名の通り、イベントは first responder から親へ、届く先が
+見つかるまで**チェーン**を遡る(レスポンダチェーン)。メニューのコピー&ペーストの
+有効/無効判定などもこのチェーンで決まる。
+
+罠: iPadキーボード右下の「閉じる」キーは**キーボードを隠すだけで
+first responderは解除しない**。そのため次のタップで `becomeFirstResponder()` を
+呼んでも「既にfirst responder」で何も起きず、キーボードが二度と出なくなる。
+かといって毎タップでresign→becomeを回すと、キーボード表示中のタップのたびに
+キーボードが一瞬沈んで戻る(実際に踏んだ)。
+
+正解は「responder状態」と「キーボードの実際の表示状態」を区別すること。
+表示状態は `UIResponder.keyboardDidShow/DidHideNotification` で追跡し、`didTap` は:
+
+- first responderでない → `becomeFirstResponder()`(キーボードが出る)
+- first responderだがキーボード非表示(閉じるキーで隠された)→ resign→become で再表示
+  (becomeは次のランループへ。同一タイミングだと進行中のresignと競合して失敗する)
+- first responderでキーボード表示中 → 何もしない(将来ここがカーソル移動・選択になる)
+
+### UITextInput — IME対応のテキスト入力protocol
+
+テキスト入力protocolは2段階ある:
+
+| protocol | できること |
+|---|---|
+| `UIKeyInput` | 文字の挿入と削除だけ。IMEの変換中文字列は流れてこない |
+| `UITextInput` | 上記+カーソル位置・範囲選択・**未確定文字列(マークドテキスト)** |
+
+first responderが `UIKeyInput`(またはそれを継承する `UITextInput`)に適合していると、
+OSは「テキストを受け取れる」と判断してソフトウェアキーボードを表示する。
+本プロジェクトは `UITextInput` を実装済み
+(`Sources/Input/TerminalGridUIView+TextInput.swift`)。
+
+`UITextInput` は本来「エディタの文書全体」を晒す前提の大きなprotocolで、
+実装には次の登場人物がいる:
+
+- **`UITextPosition` / `UITextRange`** — 文書内の位置と範囲。抽象クラスで、
+  自分の文書モデルに合わせてサブクラスを作る(`Sources/Input/TerminalTextModel.swift`)。
+  ターミナルには「文書」が無いので、**未確定文字列だけを文書とみなす**モデルにし、
+  位置は単なるUTF-16オフセット整数で表現している
+- **`setMarkedText(_:selectedRange:)`** — IMEが変換中文字列を差し替えるたびに呼ぶ。
+  ここで受けた文字列は**リモートに送らず**、カーソル位置のオーバーレイとして描画する
+- **`insertText(_:)`** — 確定。ここで初めてSSHに送る。英数直接入力のときは
+  変換なしでいきなりこれが呼ばれる
+- **`caretRect(for:)` / `firstRect(for:)`** — キャレットの画面上の矩形。
+  **IMEはこの矩形の近くに変換候補ウィンドウを出す**ので、ターミナルの
+  カーソルセル座標から正しく計算することがUX上重要
+- **`inputDelegate`** — 逆方向の通知チャネル。アプリ側が文書や選択を
+  勝手に変えたときにUIKitへ知らせる(このアプリでは文書=preeditが
+  IME経由でしか変わらないため、ほぼ出番がない)
+- **`tokenizer`** — 単語・行単位の移動の定義。標準の
+  `UITextInputStringTokenizer` をそのまま使う
+
+### UITextInputTraits — キーボードの「親切」を切る
+
+```swift
+var autocorrectionType: UITextAutocorrectionType = .no
+var autocapitalizationType: UITextAutocapitalizationType = .none
+var smartQuotesType: UITextSmartQuotesType = .no        // " が " に化けるのを防ぐ
+var smartDashesType: UITextSmartDashesType = .no        // -- が — に化けるのを防ぐ
+...
+```
+
+`UITextInput` は `UITextInputTraits` も継承しており、これらのプロパティで
+OSの自動変換を制御する。ターミナルは「打った通りのバイト」が届かないと
+壊れるので全部切る。`keyboardType` だけは `.default` のまま
+(`.asciiCapable` にすると日本語キーボードが選べなくなる)。
+
+### 変換中のキーイベントの奪い合い
+
+ハードウェアキーボードの矢印キーは、非変換中はシェルに送るべき
+(`ESC[A` 等)だが、**変換中はIMEの候補選択に使われるべき**。
+`keyCommands` が `isComposing` を見て空配列を返すことで、変換中の
+キーイベントをIMEに素通しさせている。この切り替えを忘れると
+「変換候補を矢印で選べない」というIMEバグの典型例になる
+(既存ターミナルアプリの日本語入力バグはこの系統が多い)。
+
+### UIKeyCommand — ハードウェアキーボードのキー割り当て
+
+```swift
+override var keyCommands: [UIKeyCommand]? {
+    // 矢印キー・Escを宣言し、押されたらエスケープシーケンスに変換して送信
+}
+```
+
+`insertText` に届くのは文字だけで、**矢印キーやEscは文字ではない**ので別枠。
+first responderが `keyCommands` で「このキーを処理したい」と宣言する。
+`wantsPriorityOverSystemBehavior = true` は「OSの既定動作(矢印でのフォーカス移動など)より
+自分を優先しろ」という指定で、ターミナルには必須。
+
+(修飾キー(Ctrl+C等)もこの仕組みで取れるが未実装。IME層と一緒に整備する)
+
+### UITapGestureRecognizer — タッチの解釈
+
+```swift
+addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap)))
+```
+
+生のタッチ座標から「タップ」「スワイプ」「ピンチ」等を判定するのが
+ジェスチャレコグナイザ。`target:` / `action:` / `#selector` はUIKitの古い
+コールバック様式(Objective-C由来のターゲット・アクションパターン)で、
+`#selector` で指すメソッドには `@objc` 属性が要る。
+
+将来、テキスト選択(ドラッグ)、スクロールバック(スワイプ)、フォントサイズ変更(ピンチ)
+を足すときは、それぞれのレコグナイザをここに追加していく。
+
+## 8. その他、コードに出てくるiOS文脈の小物
+
+- **`UIFont` と `CTFont`** — 同じフォントオブジェクトの高レベル/低レベルの顔。
+  `regular as CTFont` のようにキャスト1つで行き来できる(toll-free bridging)。
+  CoreText描画の詳細は ARCHITECTURE.md §4
+- **`UIGraphicsGetCurrentContext()`** — `draw(_:)` の中でだけ有効な描画先
+  (`CGContext`)を取得する。CoreGraphicsの世界への入口
+- **`ProcessInfo.processInfo.environment`** — 環境変数の読み取り。
+  dev自動接続(`SANZU_DEV_SSH`)で使用。シミュレータには
+  `SIMCTL_CHILD_` プレフィックスを付けた変数が透過する
+- **バンドルとInfo.plist** — アプリの実体は `SanzuTerm.app` というディレクトリ
+  (バンドル)で、メタデータが `Info.plist`。本プロジェクトでは
+  `GENERATE_INFOPLIST_FILE: YES`(project.yml)でビルド時自動生成している
+- **メインスレッド原則** — UIKit / SwiftUIの状態はメインスレッドからしか触れない。
+  `TerminalSessionModel` が `@MainActor` なのはこの原則をコンパイラに強制させるため。
+  NIOスレッドから `Task { @MainActor in ... }` でhopしてくる(ARCHITECTURE.md §5.4)

@@ -1,0 +1,292 @@
+# SanzuTerm アーキテクチャ解説
+
+このドキュメントは、現時点(SSH層まで)の実装を「なぜこう作ったか」も含めて解説する。
+コードを読むときの地図として使うこと。
+iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_GUIDE.md) にある。
+
+## 0. 前提知識:ターミナルアプリは何をするものか
+
+ターミナルアプリは**コマンドを理解しない**。`ls` を解釈して実行するのはリモートのシェルである。
+ローカル側の仕事は次の3つだけ。
+
+1. キー入力をバイト列に変換してリモートに送る(矢印キー↑は `ESC [ A` の3バイト、など)
+2. リモートから届くバイト列(文字と、色・カーソル移動などを指示する**エスケープシーケンス**の混合)を解釈して「画面状態」を維持する
+3. 画面状態を実際のピクセルとして描画する
+
+このうち 2 が **VTエミュレーション** と呼ばれる部分で、50年分の歴史的互換性が詰まった泥沼。
+ここを自作せず [libghostty-vt](https://libghostty.tip.ghostty.org/)(Ghosttyから抽出されたCライブラリ)に任せるのが本プロジェクトの基本方針。
+1 と 3、そして通信と IME を私たちが作る。
+
+打鍵した文字が画面に出るのは、ローカルが気を利かせているのではなく
+**リモートのシェルがエコーバックしてきたから**という点も重要(回線が遅いと打った文字の表示も遅れる)。
+
+## 1. 全体データフロー
+
+```
+        ┌─────────────────────── iPad (SanzuTerm) ───────────────────────┐
+        │                                                                │
+キー入力 ─→ TerminalGridUIView ──→ TerminalSessionModel.send()            │
+        │   (UITextInput/IME)              │                             │
+        │    ※未確定文字列はここで止まり、確定分だけが右へ流れる            │
+        │                                  ▼                            │
+        │                          SSHConnection.send() ────────────────┼──→ SSH → リモートのシェル
+        │                                                                │         │
+        │                          SSHConnection(onOutput) ←────────────┼──← SSH ←─┘
+        │                                  │                             │   (エコーバック含む出力)
+        │                                  ▼ (メインスレッドへhop)         │
+        │                       TerminalEngine.feed() ─→ [libghostty-vt] │
+        │                                  │              terminal本体    │
+        │       クエリ応答(DA1等) ←─ write_pty callback                    │
+        │            │                     │                             │
+        │            └→ SSHConnection.send()                             │
+        │                                  ▼                            │
+        │                       TerminalEngine.snapshot()                │
+        │                          (render state API)                    │
+        │                                  │                             │
+        │                                  ▼                            │
+        │                        TerminalSnapshot (値型) ── ここが境界線   │
+        │                                  │                             │
+        │                                  ▼                            │
+        │                        TerminalGridView (CoreText描画)          │
+        └────────────────────────────────────────────────────────────────┘
+```
+
+ポイントは中央の **TerminalSnapshot 境界**。
+「C APIから画面を読む側(エンジン)」と「ピクセルに描く側(レンダラ)」を
+純粋なSwift値型で完全に分離してある。将来CoreText描画をMetalに置き換えるときも、
+この境界より上流(エンジン・SSH)は無傷で済む。
+
+## 2. ファイルマップ
+
+| ファイル | 役割 |
+|---|---|
+| `Sources/Terminal/TerminalEngine.swift` | libghostty-vt のラッパー。バイト列を食わせ、画面状態をスナップショットとして読み出す |
+| `Sources/Terminal/TerminalSnapshot.swift` | 画面1枚分の不変な値型(セルグリッド+カーソル+デフォルト色) |
+| `Sources/Terminal/TerminalSessionModel.swift` | SSH ↔ エンジンのグルー。接続状態管理。`@MainActor` |
+| `Sources/Rendering/TerminalGridView.swift` | CoreTextによるセルグリッド描画+入力の保存状態(preedit等) |
+| `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
+| `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
+| `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム) |
+| `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
+| `Sources/ContentView.swift` | 接続フォーム → ターミナル画面の切り替え |
+| `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
+
+## 3. 端末エミュレーション層(libghostty-vt と TerminalEngine)
+
+### 3.1 terminal オブジェクト
+
+`ghostty_terminal_new(80, 24)` で作る不透明ハンドル。
+`ghostty_terminal_vt_write()`(= `TerminalEngine.feed`)でバイト列を流し込むと、
+内部の画面状態(セルグリッド、カーソル、スクロールバック、各種モード)が更新される。
+
+### 3.2 render state API — 画面の読み出し
+
+libghostty-vt には描画専用の読み出しAPI「render state」がある。使い方は3段階:
+
+1. `ghostty_render_state_update(state, terminal)` — terminalから最新状態を取り込む
+2. 行イテレータ → セルイテレータで1マスずつ読む
+3. dirty(変更あり)フラグをリセットする
+
+`TerminalEngine.snapshot()` がこの手順をそのまま実装している。セルごとに読むのは:
+
+- **文字**: UTF-8のグラフェムクラスタ(`GRAPHEMES_UTF8`)。絵文字の合字も1セル分として返る
+- **色**: `FG_COLOR` / `BG_COLOR` は「解決済み」のRGB値。ターミナルの色指定には
+  「256色パレットの33番」のような間接指定があるが、パレット参照を済ませた値をくれるので
+  描画側はパレットの存在を知らなくてよい。色指定なしのセルは `nil` にして
+  「デフォルト色を使え」を表現する
+- **スタイル**: bold / italic / underline / strikethrough / inverse / faint
+- **ワイド判定**: 後述(3.4)
+
+### 3.3 write_pty コールバック — 端末からの「応答」
+
+シェルは端末に問い合わせをすることがある(例: DA1 = Primary Device Attributes、
+「お前は何者だ?」)。応答は**端末側が**リモートに送り返さなければならない。
+libghostty-vt は応答バイト列を生成して `write_pty` コールバックに渡してくるので、
+`TerminalEngine.onResponse` → `SSHConnection.send()` へ配線してある
+(`TerminalSessionModel.connect` 内)。
+
+この配線が無いとどうなるかは実証済みで、fish が起動時に DA1 応答を10秒待ってから
+「ターミナルの機能不足」と警告を出した。**接続直後にシェルが固まる系のバグは、
+まずクエリ応答の欠落を疑うこと。**
+
+注意: コールバックは `feed()` の実行中に同期的に呼ばれる。
+コールバック内から同じ terminal に `feed()` してはいけない(再入禁止)。
+
+### 3.4 ワイドセル — 日本語対応の土台
+
+ターミナルの約束事として、全角文字(「あ」等)は**2マス**を占有する。
+libghostty-vt はセルごとに wide 属性を返す:
+
+| 値 | 意味 | snapshot上の `width` |
+|---|---|---|
+| NARROW | 半角 | 1 |
+| WIDE | 全角の本体 | 2 |
+| SPACER_TAIL | 全角の右半分(場所取り) | 0 |
+| SPACER_HEAD | 行末の詰め物 | 0 |
+
+`width == 0` のセルは文字を描かないが、背景色は持つ(選択範囲の反転などで意味を持つ)。
+
+### 3.5 dirty tracking(現状は未活用)
+
+render state は「前回から変わった行」を教えてくれる(全体フラグ+行別フラグの2層)。
+現状のCoreText描画は毎回全面を作り直すので単にリセットしているだけだが、
+Metal化で差分描画に切り替えるときのためにAPI呼び出しの作法(両方のリセット)は実装済み。
+
+## 4. 描画層(TerminalGridView)
+
+### 4.1 なぜ UILabel ではなく CoreText 直描きか
+
+80×24 = 1920個のマス目に、1マスずつ独立した色・スタイルで、ピクセル単位で整列させて
+描く必要がある。UILabel を1920個並べるのは遅すぎ、1個に全部入れると
+「5行目12桁目だけ背景を赤に」ができない。よってマス目の座標計算は自前で行い、
+**文字の描画だけ** CoreText(Appleの低レベル文字描画API)に頼む。
+
+### 4.2 3パス描画
+
+`draw(_:)` は全体を3回なめる:
+
+1. **背景パス** — 背景色を持つセルに矩形を塗る
+2. **カーソルパス** — ブロック/バー/下線/中抜きを描く。文字より下のレイヤーにして
+   ブロックカーソル上の文字が読めるようにする(そのセルの文字は背景色で描いて反転を表現)
+3. **文字パス** — セルごとに `CTLine` を作って描く
+
+### 4.3 フォントフォールバックとベースライン固定
+
+フォントは Menlo だが、日本語のグリフ(字形)は Menlo に無い。
+CoreText が自動でヒラギノ等に**フォールバック**してくれる(絵文字は Apple Color Emoji)。
+ただし代替フォントは高さが違うため、素朴に描くと日本語セルだけ上下にズレる。
+そこで全セルを Menlo の**ベースライン**(文字の底辺ライン)に強制的に揃えて描く。
+
+他の細部:
+
+- CoreText はY軸が上向き(数学式)、UIKit は下向き。文字パスの間だけ座標系を反転している
+- `CTLineDraw` は下線・取り消し線の属性を無視するので、細い矩形として手描きしている
+- faint は透明度60%、inverse は前景色と背景色の入れ替えで表現
+- セル寸法は「Menloの `0` の送り幅 × 行高」から計算(`FontMetrics`)。全角はこの2マス分
+
+### 4.4 入力・IME層(UITextInput)— このアプリの本丸
+
+`Sources/Input/TerminalGridUIView+TextInput.swift` が `UITextInput` を実装している。
+設計の核心は「**ドキュメント=現在の未確定文字列(preedit)だけ**」というモデル:
+
+- 確定済みのテキストはSSHに送った瞬間にドキュメントから消える。つまり
+  変換中でないときのドキュメントは常に空
+- 位置(`UITextPosition`)はpreeditバッファへのUTF-16オフセットの整数
+  (UIKitのIME APIは `NSRange` ベース= UTF-16単位で話してくる)
+
+日本語入力の流れ:
+
+```
+1. "nihongo" と打つ → IMEが setMarkedText("にほんご", ...) を連打
+     → リモートには何も送らない。カーソル位置にオーバーレイ描画するだけ
+2. スペースで変換 → setMarkedText("日本語", ...) で差し替わる
+     → 変換中は keyCommands が空を返し、矢印キーをIMEに譲る(候補選択と競合するため)
+3. 確定 → insertText("日本語") → ここで初めてSSH送信、オーバーレイ消去
+     → リモートがエコーバックし、グリッドに「本物」が現れる
+```
+
+- **オーバーレイ描画**(`drawPreeditOverlay`): 描画パスの最後(第4パス)で、
+  カーソルセル起点に反転色の帯+preedit下線+変換内カーソルを描く。
+  セルに割り付けず自由幅で描く(v1簡略化。右端でのはみ出しはクリップ)
+- **候補ウィンドウの位置**: IMEは `caretRect(for:)` の返す矩形の近くに
+  候補ウィンドウを出す。カーソルセル座標+preedit接頭辞の実測幅から計算している
+- **UITextInputTraits**: 自動大文字化・スペル訂正・スマート引用符等を全部無効化。
+  ターミナルは打った通りのバイトを受け取らなければならない
+- フォーカス喪失(`resignFirstResponder`)時は変換を**キャンセル**する
+  (確定送信すると、ユーザーが確定していない文字列が送られてしまうため)
+- ハードウェアキーボードの矢印/Escは非変換中のみ `UIKeyCommand` で
+  エスケープシーケンスに変換。`insertText` の `\n`→`\r` 変換も継続(PTYの改行はCR)
+
+## 5. SSH層(SSHConnection)
+
+### 5.1 SwiftNIO SSH の構造
+
+SwiftNIO はイベントループ型のネットワークフレームワークで、SSH実装はその上の
+ハンドラとして提供される。接続の階層は:
+
+```
+TCP接続 (ClientBootstrap)
+ └─ NIOSSHHandler          … SSHプロトコル本体(鍵交換・暗号化・認証)
+     └─ 子チャネル (session) … シェル1個ぶんの論理ストリーム
+         └─ ShellSessionHandler … 自作。PTY要求とデータ変換
+```
+
+SSHは1本のTCP接続の上に複数の「チャネル」を多重化できる設計
+(将来ポートフォワードやSFTPを足すときはチャネルを追加する)。
+シェルには session チャネルを1本使う。
+
+### 5.2 接続シーケンス(`SSHConnection.connect`)
+
+1. TCP接続 + `NIOSSHHandler` 装着(このとき認証デリゲートを渡す)
+2. 認証完了後、session チャネルを作成
+3. チャネル活性化時に `ShellSessionHandler.channelActive` が
+   **PTY要求**(TERM=xterm-256color, 80×24)→ **シェル要求** を送る
+4. 以後、`channelRead` で届くバイト列を `onOutput` に流す
+
+PTY(擬似端末)要求は「こちらは人間が使う端末です」という宣言。
+これがあるとリモート側でエコーバックや行編集が有効になり、シェルは対話モードで起動する。
+
+### 5.3 認証まわり
+
+- `SingleShotAuthDelegate`: 設定された認証情報(パスワード or ed25519鍵)を**1回だけ**
+  提示し、拒否されたら即諦める。SSHの認証は「サーバが受け入れ可能な方式リストを提示 →
+  クライアントが順に試す」というループで、素朴に書くと同じパスワードを無限に試し続けるため
+- `OpenSSHPrivateKey`: `-----BEGIN OPENSSH PRIVATE KEY-----` 形式のパーサ。
+  中身は base64 の独自バイナリ(RFC 4251のワイヤ形式)で、ed25519 の場合は
+  64バイト中の先頭32バイト(シード)を CryptoKit に渡せばよい。
+  暗号化鍵・RSA等は未対応(鍵管理UIを作るときに拡張)
+- `AcceptAllHostKeysDelegate`: **ホスト鍵検証をスキップする暫定実装**。
+  中間者攻撃に無防備なので、実用前に TOFU(初回の指紋を記憶して以後照合)+
+  指紋確認UIが必須。コードにTODOとして明記してある
+
+### 5.4 スレッドモデル
+
+NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループスレッド**で発火する。
+一方、`TerminalEngine` はスレッド安全ではなく、UI更新もメインスレッド必須。そのため:
+
+- `TerminalSessionModel` は `@MainActor`。コールバック内で `Task { @MainActor in ... }` でhopしてから
+  `engine.feed` → `snapshot` 更新を行う
+- 逆方向の `SSHConnection.send` はどのスレッドから呼ばれても
+  `channel.eventLoop.execute` でイベントループに乗せてから書き込む
+
+将来SSHのスループットを上げるときは、render state の2フェーズ更新API
+(`begin_update` / `end_update`)に移行して、ロック保持時間を最小化する設計余地がある
+(render.h のコメント参照)。
+
+## 6. UI層(ContentView / TerminalSessionModel)
+
+- `TerminalSessionModel` が状態機械: `disconnected → connecting → connected`、
+  失敗・切断で `failed(String)` / `disconnected` へ
+- `@Observable` なので `snapshot` プロパティの更新だけでSwiftUIが再描画する
+- `ContentView` は `state` に応じて接続フォーム ⇄ ターミナル画面を切り替え
+- **dev用ショートカット**: 環境変数 `SANZU_DEV_SSH` にJSONパスを渡すと起動時に自動接続する。
+  シミュレータをCLIから動かして検証するためのもの:
+
+```sh
+# {"host":"127.0.0.1","port":2222,"user":"...","keyPath":"..."} を用意して
+SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
+  xcrun simctl launch <UDID> com.hidapple.sanzuterm
+```
+
+## 7. 既知の制限・次にやること
+
+| 項目 | 現状 | 方針 |
+|---|---|---|
+| IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、Ctrl修飾キー、音声入力、preeditの右端折り返し |
+| ホスト鍵検証 | accept-all(危険) | TOFU + 指紋確認UI |
+| 画面サイズ | 80×24 固定 | ビューサイズから列・行数を計算し、リサイズ時に `WindowChangeRequest` を送る |
+| スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |
+| 描画性能 | CPU全面再描画 | 実用上問題が出たらMetal+グリフアトラス+dirty tracking差分描画へ。TerminalSnapshot境界の下だけ差し替え |
+| ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |
+| 認証方式 | パスワード / 平文ed25519鍵 | 鍵インポートUI、暗号化鍵、RSA/ECDSA、agent転送は必要になったら |
+
+## 8. 検証の作法(このリポジトリでの開発の進め方メモ)
+
+- **C APIの規約が曖昧なときは、xcframework の macOS スライスに小さなCプログラムを
+  リンクして先に検証する**(シミュレータより桁違いに速く回る)。render state の
+  イテレータの渡し方はこの方法で確定させた
+- エンドツーエンド検証は、ユーザーのSSH設定に触れない隔離sshd
+  (scratchpad に host key / authorized_keys / sshd_config を生成、port 2222、鍵認証のみ)
+  を立てて、`SANZU_DEV_SSH` 自動接続で行う
+- ビルドは `xcodegen generate` → `xcodebuild`(README参照)。
+  `project.yml` が原本で xcodeproj はコミットしない

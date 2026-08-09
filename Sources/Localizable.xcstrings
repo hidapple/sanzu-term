@@ -1,0 +1,81 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "First Time Connecting to This Server" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "初めて接続するサーバーです" } }
+      }
+    },
+    "⚠️ Server Key Has Changed" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "⚠️ サーバーの鍵が変わっています" } }
+      }
+    },
+    "Trust and Connect" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "信頼して接続" } }
+      }
+    },
+    "Trust New Key and Connect" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新しい鍵を信頼して接続" } }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "キャンセル" } }
+      }
+    },
+    "The key for %@ does not match the recorded one. The server may have been reconfigured, or this could be a man-in-the-middle attack.\n\nRecorded: %@\nPresented: %@\n\nDo not connect unless you expected this change." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%1$@ の鍵が記録と一致しません。サーバーの再設定か、中間者攻撃の可能性があります。\n\n記録済み: %2$@\n提示された鍵: %3$@\n\n心当たりがない場合は接続しないでください。" } }
+      }
+    },
+    "Key fingerprint for %@:\n\n%@\n\nVerify it matches the server's own key, e.g. by running: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%1$@ の鍵の指紋:\n\n%2$@\n\nサーバー側で ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 等を実行し、指紋が一致することを確認してください。" } }
+      }
+    },
+    "Server" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続先" } }
+      }
+    },
+    "Host" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ホスト" } }
+      }
+    },
+    "Port" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ポート" } }
+      }
+    },
+    "Username" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ユーザー名" } }
+      }
+    },
+    "Password" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "パスワード" } }
+      }
+    },
+    "Connecting…" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続中…" } }
+      }
+    },
+    "Connect" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続" } }
+      }
+    },
+    "Error" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エラー" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

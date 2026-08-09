@@ -239,6 +239,37 @@ bodyの評価中に読まれたプロパティが記録され、**そのプロ�
 補足: 2023年以前のコードでは `ObservableObject` + `@Published` + `@StateObject` という
 旧世代の仕組みが使われている。古い記事を読むときは `@Observable` の前身と読み替える。
 
+### alert と @Bindable — モーダルな確認ダイアログ
+
+```swift
+// ContentView.swift (ConnectForm) — ホスト鍵の指紋確認
+@Bindable var session: TerminalSessionModel
+...
+form.alert(
+    "初めて接続するサーバーです",
+    isPresented: Binding(
+        get: { session.hostKeyPrompt != nil },
+        set: { if !$0 { session.respondToHostKeyPrompt(accept: false) } }
+    ),
+    presenting: session.hostKeyPrompt
+) { prompt in
+    Button("信頼して接続") { ... }
+    Button("キャンセル", role: .cancel) { ... }
+} message: { prompt in Text("指紋: \(prompt.candidate.fingerprint)") }
+```
+
+- **`.alert(...)`もモディファイア**。「この条件のときアラートが存在する」と宣言する
+  (UIKitのように「表示しろ」と命令するのではない)。`isPresented` の Binding が
+  false になると閉じる
+- **カスタムBinding** — `Binding(get:set:)` で「モデルのプロンプト状態 ⇄ アラート表示」を
+  変換している。ユーザーがアラート外で閉じた場合も `set(false)` が呼ばれるので、
+  そこで「拒否」として扱い、SSHハンドシェイクの待機を必ず解決させる
+- **`@Bindable`** — `@Observable` なモデルから `$session.xxx` の形でBindingを
+  取り出せるようにするための属性
+- **`role:`** — `.cancel` はキャンセルの定位置(左/下)に配置され、`.destructive` は
+  赤字になる(鍵不一致時の「新しい鍵を信頼して接続」に使用)。役割をOSに伝えると
+  見た目と配置はOSが決める、というiOSの流儀
+
 ### onAppear — ライフサイクルフック
 
 ```swift
@@ -247,6 +278,28 @@ bodyの評価中に読まれたプロパティが記録され、**そのプロ�
 
 Viewが画面に現れたときに1回呼ばれる。dev用自動接続の発火点。
 対になる `.onDisappear` や、非同期処理用の `.task`(消えるとき自動キャンセル)もある。
+
+## 5.5 ローカライズ — String Catalog
+
+UI文字列は**英語をベースに書き、日本語はString Catalogで供給**する
+(`Sources/Localizable.xcstrings`)。
+
+```swift
+TextField("Host", text: $host)      // "Host" は文字列であり翻訳キーでもある
+```
+
+- SwiftUIの `Text` / `TextField` / `Button` 等が受け取る文字列リテラルは
+  `LocalizedStringKey` 型で、**自動的にカタログを引く**。コード側に翻訳の
+  仕組みは一切現れない
+- `Localizable.xcstrings` はJSONで、キー(=英語原文)ごとに各言語の訳を持つ。
+  英語はキー自身がそのまま表示されるので英語エントリは不要
+- **補間はフォーマット指定子になる**: `Text("Key fingerprint for \(server):...")` の
+  キーは `"Key fingerprint for %@:..."`。訳側では `%1$@` のような位置指定が使え、
+  語順の違う言語でも安全に並べ替えられる
+- ビルド時にカタログが `ja.lproj/Localizable.strings` にコンパイルされ、
+  端末の言語設定に応じてOSが選ぶ
+- 動作確認は起動引数で言語を強制できる:
+  `xcrun simctl launch <UDID> com.hidapple.sanzuterm -AppleLanguages "(ja)"`
 
 ## 6. UIKitに降りる — UIViewRepresentable
 

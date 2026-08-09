@@ -68,7 +68,9 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
 | `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
+| `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
 | `Sources/ContentView.swift` | 接続フォーム → ターミナル画面の切り替え |
+| `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
 | `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
 
 ## 3. 端末エミュレーション層(libghostty-vt と TerminalEngine)
@@ -235,9 +237,19 @@ PTY(擬似端末)要求は「こちらは人間が使う端末です」という
   中身は base64 の独自バイナリ(RFC 4251のワイヤ形式)で、ed25519 の場合は
   64バイト中の先頭32バイト(シード)を CryptoKit に渡せばよい。
   暗号化鍵・RSA等は未対応(鍵管理UIを作るときに拡張)
-- `AcceptAllHostKeysDelegate`: **ホスト鍵検証をスキップする暫定実装**。
-  中間者攻撃に無防備なので、実用前に TOFU(初回の指紋を記憶して以後照合)+
-  指紋確認UIが必須。コードにTODOとして明記してある
+- **ホスト鍵検証(TOFU)**: OpenSSHのknown_hostsと同じ
+  trust-on-first-use モデル。`KnownHostsStore` が
+  Application Support/SanzuTerm/known_hosts.json に「host:port → 鍵」を記録する
+  (ホスト鍵は公開情報なので平文ファイルでよい。OpenSSHも同様)。判定は3分岐:
+  - 未知のホスト → 指紋(`SHA256:...`、`ssh-keygen -lf` と同形式)を
+    アラートで表示し、ユーザーが承認したら保存して続行
+  - 既知で一致 → 何も聞かず続行
+  - 既知で**不一致** → 中間者攻撃の可能性として両方の指紋を出して強く警告。
+    dev用の自動信頼フラグ(`autoTrustHostKey`)でもこの警告はバイパスできない
+  - 実装の流れ: NIOの `validateHostKey`(NIOスレッド)が promise を持ったまま
+    `HostKeyValidator` コールバック経由でメインactorへ → `TerminalSessionModel.validate`
+    がストア照合、必要ならプロンプト状態をセットしてUIの応答待ち → 決定で promise を解決。
+    ハンドシェイクはその間パークされる
 
 ### 5.4 スレッドモデル
 
@@ -273,7 +285,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | 項目 | 現状 | 方針 |
 |---|---|---|
 | IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、Ctrl修飾キー、音声入力、preeditの右端折り返し |
-| ホスト鍵検証 | accept-all(危険) | TOFU + 指紋確認UI |
+| ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09) | known_hosts管理UI(記録の閲覧・削除)、鍵ローテーション時のUX |
 | 画面サイズ | 80×24 固定 | ビューサイズから列・行数を計算し、リサイズ時に `WindowChangeRequest` を送る |
 | スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |
 | 描画性能 | CPU全面再描画 | 実用上問題が出たらMetal+グリフアトラス+dirty tracking差分描画へ。TerminalSnapshot境界の下だけ差し替え |

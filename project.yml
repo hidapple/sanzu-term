@@ -6,6 +6,11 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    # Real-device signing (paid Apple Developer team "Shohei Hida").
+    # Team ID is public information; the signing secrets live in the
+    # keychain, not the repo.
+    DEVELOPMENT_TEAM: CACU2Q8P7T
+    CODE_SIGN_STYLE: Automatic
 packages:
   swift-nio-ssh:
     url: https://github.com/apple/swift-nio-ssh
@@ -29,6 +34,10 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        # Without this, iOS silently refuses LAN connections on real
+        # devices (the simulator does not enforce it) and SSH to local
+        # hosts fails with an immediate EOF.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "SanzuTerm connects to SSH servers on your local network."
         SUPPORTS_MACCATALYST: NO
         # ghostty-vt.xcframework ships an arm64-only simulator slice
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

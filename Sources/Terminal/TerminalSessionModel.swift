@@ -14,14 +14,72 @@ final class TerminalSessionModel {
         case failed(String)
     }
 
+    /// A host key awaiting the user's trust decision. Non-nil while the
+    /// fingerprint confirmation alert should be on screen; the SSH
+    /// handshake is parked until `respondToHostKeyPrompt` runs.
+    struct HostKeyPrompt: Identifiable {
+        let id = UUID()
+        var host: String
+        var port: Int
+        var candidate: HostKeyCandidate
+        /// Fingerprint previously stored for this host. Non-nil means the
+        /// key CHANGED — possible man-in-the-middle, warn loudly.
+        var storedFingerprint: String?
+        var decide: @Sendable (Bool) -> Void
+    }
+
     private(set) var state: State = .disconnected
     private(set) var snapshot: TerminalSnapshot?
+    var hostKeyPrompt: HostKeyPrompt?
 
     @ObservationIgnored private var engine: TerminalEngine?
     @ObservationIgnored private var connection: SSHConnection?
+    @ObservationIgnored private let knownHosts = KnownHostsStore()
+    /// Dev-only (SANZU_DEV_SSH): trust unknown hosts without prompting so
+    /// CLI-driven simulator runs can connect unattended. Never bypasses a
+    /// key MISMATCH.
+    @ObservationIgnored var autoTrustNewHostKeys = false
 
     static let cols = 80
     static let rows = 24
+
+    func respondToHostKeyPrompt(accept: Bool) {
+        guard let prompt = hostKeyPrompt else { return }
+        hostKeyPrompt = nil
+        if accept {
+            knownHosts.store(prompt.candidate, host: prompt.host, port: prompt.port)
+        }
+        prompt.decide(accept)
+    }
+
+    /// TOFU check, on the main actor. Known+match passes silently;
+    /// unknown or changed keys park the handshake behind a prompt.
+    private func validate(
+        _ candidate: HostKeyCandidate,
+        config: SSHConnectionConfig,
+        decision: @escaping @Sendable (Bool) -> Void
+    ) {
+        if let stored = knownHosts.lookup(host: config.host, port: config.port) {
+            if candidate.matches(stored) {
+                decision(true)
+                return
+            }
+            hostKeyPrompt = HostKeyPrompt(
+                host: config.host, port: config.port, candidate: candidate,
+                storedFingerprint: KnownHostsStore.fingerprint(of: stored),
+                decide: decision)
+            return
+        }
+        if autoTrustNewHostKeys {
+            knownHosts.store(candidate, host: config.host, port: config.port)
+            decision(true)
+            return
+        }
+        hostKeyPrompt = HostKeyPrompt(
+            host: config.host, port: config.port, candidate: candidate,
+            storedFingerprint: nil,
+            decide: decision)
+    }
 
     func connect(config: SSHConnectionConfig) {
         guard state != .connecting, state != .connected else { return }
@@ -45,6 +103,15 @@ final class TerminalSessionModel {
             do {
                 let connection = try await SSHConnection.connect(
                     config: config,
+                    validateHostKey: { [weak self] candidate, decision in
+                        Task { @MainActor in
+                            guard let self else {
+                                decision(false)
+                                return
+                            }
+                            self.validate(candidate, config: config, decision: decision)
+                        }
+                    },
                     onOutput: { [weak self] bytes in
                         Task { @MainActor in self?.didReceive(bytes) }
                     },

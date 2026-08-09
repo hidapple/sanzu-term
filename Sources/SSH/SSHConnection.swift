@@ -18,6 +18,17 @@ struct SSHConnectionConfig {
     var rows: Int = 24
 }
 
+/// Asks the app whether to trust a server host key. Called on a NIO
+/// thread during the handshake; the decision callback may be invoked from
+/// any thread, later (e.g. after showing UI).
+typealias HostKeyValidator = @Sendable (
+    HostKeyCandidate, _ decision: @escaping @Sendable (Bool) -> Void
+) -> Void
+
+struct HostKeyRejectedError: Error, CustomStringConvertible {
+    var description: String { "host key rejected" }
+}
+
 /// One SSH session running a remote shell on a PTY.
 ///
 /// Owns the NIO event loop; `onOutput`/`onClose` fire on NIO threads, so
@@ -33,8 +44,12 @@ final class SSHConnection: @unchecked Sendable {
     }
 
     /// Connect, authenticate, and start a shell on a PTY.
+    ///
+    /// `validateHostKey` decides whether the server's host key is trusted
+    /// (TOFU check + user prompt live in the app layer).
     static func connect(
         config: SSHConnectionConfig,
+        validateHostKey: @escaping HostKeyValidator,
         onOutput: @escaping @Sendable ([UInt8]) -> Void,
         onClose: @escaping @Sendable (String?) -> Void
     ) async throws -> SSHConnection {
@@ -42,7 +57,7 @@ final class SSHConnection: @unchecked Sendable {
         do {
             let clientConfig = SSHClientConfiguration(
                 userAuthDelegate: SingleShotAuthDelegate(config: config),
-                serverAuthDelegate: AcceptAllHostKeysDelegate())
+                serverAuthDelegate: PromptingHostKeyDelegate(validator: validateHostKey))
 
             let bootstrap = ClientBootstrap(group: group)
                 .channelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -218,13 +233,32 @@ private final class SingleShotAuthDelegate: NIOSSHClientUserAuthenticationDelega
     }
 }
 
-/// TODO(security): trusts any host key. Before real-world use this must
-/// implement trust-on-first-use with fingerprint confirmation UI.
-private final class AcceptAllHostKeysDelegate: NIOSSHClientServerAuthenticationDelegate {
+/// Bridges NIOSSH's host key check to the app-level validator: serialize
+/// the key, hand it to the app, and complete the handshake promise with
+/// the (possibly much later, user-driven) decision.
+private final class PromptingHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate {
+    private let validator: HostKeyValidator
+
+    init(validator: @escaping HostKeyValidator) {
+        self.validator = validator
+    }
+
     func validateHostKey(
         hostKey: NIOSSHPublicKey,
         validationCompletePromise: EventLoopPromise<Void>
     ) {
-        validationCompletePromise.succeed(())
+        guard let candidate = HostKeyCandidate(
+            openSSHString: String(openSSHPublicKey: hostKey))
+        else {
+            validationCompletePromise.fail(HostKeyRejectedError())
+            return
+        }
+        validator(candidate) { trusted in
+            if trusted {
+                validationCompletePromise.succeed(())
+            } else {
+                validationCompletePromise.fail(HostKeyRejectedError())
+            }
+        }
     }
 }

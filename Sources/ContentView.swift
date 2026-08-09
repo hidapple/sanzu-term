@@ -33,7 +33,7 @@ private struct TerminalScreen: View {
 }
 
 private struct ConnectForm: View {
-    var session: TerminalSessionModel
+    @Bindable var session: TerminalSessionModel
 
     @State private var host = ""
     @State private var port = "22"
@@ -41,27 +41,60 @@ private struct ConnectForm: View {
     @State private var password = ""
 
     var body: some View {
+        form
+            .alert(
+                session.hostKeyPrompt?.storedFingerprint == nil
+                    ? "First Time Connecting to This Server"
+                    : "⚠️ Server Key Has Changed",
+                isPresented: Binding(
+                    get: { session.hostKeyPrompt != nil },
+                    set: { if !$0 { session.respondToHostKeyPrompt(accept: false) } }
+                ),
+                presenting: session.hostKeyPrompt
+            ) { prompt in
+                Button(
+                    prompt.storedFingerprint == nil
+                        ? "Trust and Connect" : "Trust New Key and Connect",
+                    role: prompt.storedFingerprint == nil ? nil : .destructive
+                ) {
+                    session.respondToHostKeyPrompt(accept: true)
+                }
+                Button("Cancel", role: .cancel) {
+                    session.respondToHostKeyPrompt(accept: false)
+                }
+            } message: { prompt in
+                let server = "\(prompt.host):\(prompt.port)"
+                let key = "\(prompt.candidate.fingerprint) (\(prompt.candidate.keyType))"
+                if let stored = prompt.storedFingerprint {
+                    Text("The key for \(server) does not match the recorded one. The server may have been reconfigured, or this could be a man-in-the-middle attack.\n\nRecorded: \(stored)\nPresented: \(key)\n\nDo not connect unless you expected this change.")
+                } else {
+                    Text("Key fingerprint for \(server):\n\n\(key)\n\nVerify it matches the server's own key, e.g. by running: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+                }
+            }
+    }
+
+    private var form: some View {
         Form {
-            Section("接続先") {
-                TextField("ホスト", text: $host)
+            Section("Server") {
+                TextField("Host", text: $host)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                TextField("ポート", text: $port)
+                TextField("Port", text: $port)
                     .keyboardType(.numberPad)
-                TextField("ユーザー名", text: $username)
+                TextField("Username", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("パスワード", text: $password)
+                SecureField("Password", text: $password)
             }
             Section {
-                Button(session.state == .connecting ? "接続中…" : "接続") {
+                Button(session.state == .connecting ? "Connecting…" : "Connect") {
                     connectFromForm()
                 }
                 .disabled(session.state == .connecting || host.isEmpty || username.isEmpty)
             }
             if case .failed(let message) = session.state {
-                Section("エラー") {
+                Section("Error") {
                     Text(message)
                         .font(.callout.monospaced())
                         .foregroundStyle(.red)
@@ -91,6 +124,7 @@ private struct ConnectForm: View {
             var port: Int
             var user: String
             var keyPath: String
+            var autoTrustHostKey: Bool?
         }
         guard session.state == .disconnected,
               let path = ProcessInfo.processInfo.environment["SANZU_DEV_SSH"],
@@ -99,6 +133,7 @@ private struct ConnectForm: View {
               let pem = try? String(contentsOfFile: config.keyPath, encoding: .utf8),
               let key = try? OpenSSHPrivateKey.parseEd25519(pem: pem)
         else { return }
+        session.autoTrustNewHostKeys = config.autoTrustHostKey ?? false
         session.connect(config: SSHConnectionConfig(
             host: config.host,
             port: config.port,

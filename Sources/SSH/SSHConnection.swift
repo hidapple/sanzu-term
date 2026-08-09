@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import NIOSSH
@@ -27,6 +28,28 @@ typealias HostKeyValidator = @Sendable (
 
 struct HostKeyRejectedError: Error, CustomStringConvertible {
     var description: String { "host key rejected" }
+}
+
+/// Connection failures annotated with the phase they occurred in, so an
+/// error like "End of file" says whether TCP ever connected and to which
+/// resolved address the SSH handshake was talking.
+struct SSHConnectError: Error, CustomStringConvertible {
+    enum Phase {
+        case tcpConnect(host: String, port: Int)
+        case sshSession(peer: String)
+    }
+
+    var phase: Phase
+    var underlying: any Error
+
+    var description: String {
+        switch phase {
+        case .tcpConnect(let host, let port):
+            "TCP connect to \(host):\(port) failed: \(underlying)"
+        case .sshSession(let peer):
+            "SSH session to \(peer) failed: \(underlying)"
+        }
+    }
 }
 
 /// One SSH session running a remote shell on a PTY.
@@ -59,6 +82,13 @@ final class SSHConnection: @unchecked Sendable {
                 userAuthDelegate: SingleShotAuthDelegate(config: config),
                 serverAuthDelegate: PromptingHostKeyDelegate(validator: validateHostKey))
 
+            // NIOSSH surfaces failures (bad auth, protocol errors) as
+            // pipeline errors and nothing more; without a terminal error
+            // handler the error evaporates, the connection stays open, and
+            // the "failure" manifests as a hang until the server's
+            // LoginGraceTime closes it. Record the first error for
+            // reporting and close immediately.
+            let firstError = NIOLockedValueBox<(any Error)?>(nil)
             let bootstrap = ClientBootstrap(group: group)
                 .channelOption(.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { channel in
@@ -67,15 +97,34 @@ final class SSHConnection: @unchecked Sendable {
                             role: .client(clientConfig),
                             allocator: channel.allocator,
                             inboundChildChannelInitializer: nil),
+                        TransportErrorHandler(firstError: firstError),
                     ])
                 }
 
-            let transport = try await bootstrap.connect(
-                host: config.host, port: config.port).get()
+            let transport: Channel
+            do {
+                transport = try await bootstrap.connect(
+                    host: config.host, port: config.port).get()
+            } catch {
+                throw SSHConnectError(
+                    phase: .tcpConnect(host: config.host, port: config.port),
+                    underlying: error)
+            }
 
-            let child = try await createShellChannel(
-                transport: transport, config: config,
-                onOutput: onOutput, onClose: onClose)
+            let child: Channel
+            do {
+                child = try await createShellChannel(
+                    transport: transport, config: config,
+                    onOutput: onOutput, onClose: onClose)
+            } catch {
+                let peer = transport.remoteAddress.map(String.init(describing:)) ?? "unknown peer"
+                // The channel-creation error is usually a generic "channel
+                // closed"; the recorded transport error (e.g. auth failure)
+                // is the story worth telling.
+                throw SSHConnectError(
+                    phase: .sshSession(peer: peer),
+                    underlying: firstError.withLockedValue { $0 } ?? error)
+            }
 
             // Transport dying (network drop, server exit) must also report
             // closure; the child channel usually closes first and wins.
@@ -152,6 +201,24 @@ final class SSHConnection: @unchecked Sendable {
     }
 }
 
+/// Terminal (in the pipeline sense) error handler for the SSH transport
+/// channel: records the first error and closes the connection. Must sit
+/// after NIOSSHHandler so fireErrorCaught reaches it.
+private final class TransportErrorHandler: ChannelInboundHandler {
+    typealias InboundIn = Any
+
+    private let firstError: NIOLockedValueBox<(any Error)?>
+
+    init(firstError: NIOLockedValueBox<(any Error)?>) {
+        self.firstError = firstError
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        firstError.withLockedValue { if $0 == nil { $0 = error } }
+        context.close(promise: nil)
+    }
+}
+
 /// Child-channel handler: requests PTY + shell on activation, unwraps
 /// inbound `SSHChannelData` to raw bytes, reports errors/closure.
 private final class ShellSessionHandler: ChannelInboundHandler {
@@ -207,8 +274,18 @@ private final class ShellSessionHandler: ChannelInboundHandler {
     }
 }
 
+struct AuthenticationFailedError: Error, CustomStringConvertible {
+    var reason: String
+    var description: String { "authentication failed: \(reason)" }
+}
+
 /// Offers the configured credential once, then gives up so a bad password
 /// fails fast instead of looping.
+///
+/// When no offer can be made the promise must be FAILED — succeeding it
+/// with nil deadlocks NIOSSH 0.15.0 (nothing is sent, the state machine's
+/// no-more-methods path is never taken) and the connection hangs until
+/// the server's LoginGraceTime kills it.
 private final class SingleShotAuthDelegate: NIOSSHClientUserAuthenticationDelegate {
     private let config: SSHConnectionConfig
     private var offered = false
@@ -222,7 +299,8 @@ private final class SingleShotAuthDelegate: NIOSSHClientUserAuthenticationDelega
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
         guard !offered else {
-            nextChallengePromise.succeed(nil)
+            nextChallengePromise.fail(AuthenticationFailedError(
+                reason: "the server rejected the credentials"))
             return
         }
         offered = true
@@ -231,13 +309,16 @@ private final class SingleShotAuthDelegate: NIOSSHClientUserAuthenticationDelega
         switch config.auth {
         case .password(let password):
             guard availableMethods.contains(.password) else {
-                nextChallengePromise.succeed(nil)
+                nextChallengePromise.fail(AuthenticationFailedError(
+                    reason: "the server does not accept password authentication"
+                        + " (try public key authentication)"))
                 return
             }
             offer = .password(.init(password: password))
         case .ed25519Key(let key):
             guard availableMethods.contains(.publicKey) else {
-                nextChallengePromise.succeed(nil)
+                nextChallengePromise.fail(AuthenticationFailedError(
+                    reason: "the server does not accept public key authentication"))
                 return
             }
             offer = .privateKey(.init(privateKey: NIOSSHPrivateKey(ed25519Key: key)))

@@ -29,6 +29,16 @@ nix develop            # Zig + XcodeGen が入ったシェル
 
 ## ビルド手順
 
+日常のビルド・インストールはMakefileにまとまっている:
+
+```sh
+make ipad   # 実機iPadへビルド→インストール→起動(要接続・ロック解除)
+make sim    # 起動中のシミュレータへビルド→インストール→起動
+make help   # その他のターゲット
+```
+
+以下は初回セットアップと、Makefileが内部で行っていることの説明。
+
 ```sh
 # 1. libghostty-vt の XCFramework をビルドして Vendor/ に配置
 nix develop -c ./scripts/build-ghostty-vt.sh

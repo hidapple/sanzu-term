@@ -36,12 +36,27 @@ private struct TerminalScreen: View {
 }
 
 private struct ConnectForm: View {
+    enum AuthMethod: Hashable {
+        case password
+        case key
+    }
+
     @Bindable var session: TerminalSessionModel
 
     @State private var host = ""
     @State private var port = "22"
     @State private var username = ""
     @State private var password = ""
+    @State private var authMethod: AuthMethod = .password
+    @State private var selectedKeyID: UUID?
+    @State private var showKeyPicker = false
+
+    private let keyStore = KeyStore()
+
+    private var selectedKey: SSHKeyInfo? {
+        guard let selectedKeyID else { return nil }
+        return keyStore.list().first { $0.id == selectedKeyID }
+    }
 
     var body: some View {
         form
@@ -88,13 +103,37 @@ private struct ConnectForm: View {
                 TextField("Username", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("Password", text: $password)
+            }
+            Section("Authentication") {
+                Picker("Method", selection: $authMethod) {
+                    Text("Password").tag(AuthMethod.password)
+                    Text("SSH Key").tag(AuthMethod.key)
+                }
+                .pickerStyle(.segmented)
+                switch authMethod {
+                case .password:
+                    SecureField("Password", text: $password)
+                case .key:
+                    Button {
+                        showKeyPicker = true
+                    } label: {
+                        HStack {
+                            Text("Key")
+                            Spacer()
+                            Text(selectedKey?.name ?? "Select…")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
             }
             Section {
                 Button(session.state == .connecting ? "Connecting…" : "Connect") {
                     connectFromForm()
                 }
-                .disabled(session.state == .connecting || host.isEmpty || username.isEmpty)
+                .disabled(
+                    session.state == .connecting || host.isEmpty || username.isEmpty
+                        || (authMethod == .key && selectedKey == nil))
             }
             if case .failed(let message) = session.state {
                 Section("Error") {
@@ -104,15 +143,28 @@ private struct ConnectForm: View {
                 }
             }
         }
+        .sheet(isPresented: $showKeyPicker) {
+            KeysView(selectedKeyID: $selectedKeyID)
+        }
         .onAppear(perform: autoConnectFromDevConfig)
     }
 
     private func connectFromForm() {
+        let auth: SSHConnectionConfig.Auth
+        switch authMethod {
+        case .password:
+            auth = .password(password)
+        case .key:
+            guard let selectedKeyID,
+                  let privateKey = keyStore.privateKey(id: selectedKeyID)
+            else { return }
+            auth = .ed25519Key(privateKey)
+        }
         session.connect(config: SSHConnectionConfig(
             host: host,
             port: Int(port) ?? 22,
             username: username,
-            auth: .password(password),
+            auth: auth,
             cols: TerminalSessionModel.cols,
             rows: TerminalSessionModel.rows))
     }

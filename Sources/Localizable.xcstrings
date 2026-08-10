@@ -75,6 +75,131 @@
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "エラー" } }
       }
+    },
+    "Authentication" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "認証" } }
+      }
+    },
+    "Method" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "方式" } }
+      }
+    },
+    "SSH Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "SSH鍵" } }
+      }
+    },
+    "Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "鍵" } }
+      }
+    },
+    "Select…" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "選択…" } }
+      }
+    },
+    "SSH Keys" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "SSH鍵" } }
+      }
+    },
+    "No keys yet. Generate one and add its public key to the server's authorized_keys." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "鍵がまだありません。生成して、公開鍵をサーバーの authorized_keys に追加してください。" } }
+      }
+    },
+    "Generate New Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新しい鍵を生成" } }
+      }
+    },
+    "Import (Paste)" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "インポート(ペースト)" } }
+      }
+    },
+    "Name (e.g. iPad Air)" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "名前(例: iPad Air)" } }
+      }
+    },
+    "Generate" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "生成" } }
+      }
+    },
+    "An ed25519 key is created on this device; the private key never leaves it." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ed25519鍵をこのデバイス上で生成します。秘密鍵がデバイスの外に出ることはありません。" } }
+      }
+    },
+    "Close" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "閉じる" } }
+      }
+    },
+    "Delete" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "削除" } }
+      }
+    },
+    "Copy Public Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "公開鍵をコピー" } }
+      }
+    },
+    "Show Details" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "詳細を表示" } }
+      }
+    },
+    "Public Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "公開鍵" } }
+      }
+    },
+    "Copied" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コピーしました" } }
+      }
+    },
+    "Fingerprint" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "指紋" } }
+      }
+    },
+    "Add the public key to ~/.ssh/authorized_keys on the server. The private key stays on this device and cannot be exported." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "公開鍵をサーバーの ~/.ssh/authorized_keys に追加してください。秘密鍵はこのデバイスに保存され、エクスポートはできません。" } }
+      }
+    },
+    "Import Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "鍵をインポート" } }
+      }
+    },
+    "Name" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "名前" } }
+      }
+    },
+    "Private Key (OpenSSH format)" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "秘密鍵(OpenSSH形式)" } }
+      }
+    },
+    "Import" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "インポート" } }
+      }
+    },
+    "Generating a key in the app is safer: a pasted private key has passed through the clipboard." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "アプリ内で生成する方が安全です。ペーストされた秘密鍵はクリップボードを経由しています。" } }
+      }
     }
   },
   "version" : "1.0"

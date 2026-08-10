@@ -301,6 +301,27 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
 - 動作確認は起動引数で言語を強制できる:
   `xcrun simctl launch <UDID> com.hidapple.sanzuterm -AppleLanguages "(ja)"`
 
+## 5.6 Keychainとシート群 — 鍵管理UIで使っているもの
+
+- **Keychain**(`Security`フレームワーク、`Sources/SSH/KeyStore.swift`):
+  秘密情報のOS管理ストア。`SecItemAdd`/`SecItemCopyMatching`等のC由来APIを
+  辞書で操作する古風な作り。SSH秘密鍵は
+  `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
+  (ロック解除中のみ読める・iCloud同期しない・バックアップ移行されない)で保存。
+  known_hosts(公開情報→ただのJSONファイル)との対比がポイント
+- **`.sheet(isPresented:)` / `.sheet(item:)`** — モーダルシート。`item:`版は
+  「この値が非nilの間シートが存在する」宣言で、値がシートの内容にもなる
+  (鍵詳細で使用)。`Identifiable`が必要
+- **`NavigationStack` + `.toolbar`** — シート内のタイトルバーとボタン配置。
+  `placement: .cancellationAction` / `.confirmationAction` は「役割を伝えると
+  位置はOSが決める」流儀(アラートの`role:`と同じ思想)
+- **`Menu`** — タップでドロップダウンを出すボタン(+ボタン→生成/インポートの選択)
+- **`swipeActions` / `contextMenu`** — リスト行のスワイプ操作と長押しメニュー
+- **`TextEditor`** — 複数行テキスト入力(鍵ペースト欄)。`TextField`の複数行版
+- **`.textSelection(.enabled)`** — `Text`を選択・コピー可能にする(公開鍵表示)
+- **`@Environment(\.dismiss)`** — 「自分を閉じる」操作の取得。シートやフルスクリーン
+  カバーの中から呼ぶと自分が閉じる
+
 ## 6. UIKitに降りる — UIViewRepresentable
 
 SwiftUIには「セルグリッドを自前のCoreTextコードで描く」ための低レベルAPIが無い

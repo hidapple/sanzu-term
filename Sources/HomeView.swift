@@ -12,9 +12,10 @@ enum HomeCategory: Hashable {
 /// The app's landing screen: a category navigator (connections, SSH keys,
 /// known hosts, settings) built on the iOS 18 sidebar-adaptable `TabView`,
 /// so the user can switch between a top tab bar and a left sidebar. Tap a
-/// connection to connect, swipe to delete, long-press to edit. Shared
-/// session concerns (host-key/error alerts, the new-connection editor, dev
-/// auto-connect) hang off the container so they work in any category.
+/// connection to connect, swipe to delete, long-press to edit. The
+/// new-connection editor and dev auto-connect hang off the container so
+/// they work in any category; session alerts live at the root
+/// (ContentView) because connecting moves the tab off this page.
 struct HomeView: View {
     @Bindable var session: TerminalSessionModel
 
@@ -48,47 +49,10 @@ struct HomeView: View {
                 isNew: !connections.contains { $0.id == connection.id },
                 onConnect: { saved in connect(saved) })
         }
-        .alert(
-            session.hostKeyPrompt?.storedFingerprint == nil
-                ? "First Time Connecting to This Server"
-                : "⚠️ Server Key Has Changed",
-            isPresented: Binding(
-                get: { session.hostKeyPrompt != nil },
-                set: { if !$0 { session.respondToHostKeyPrompt(accept: false) } }
-            ),
-            presenting: session.hostKeyPrompt
-        ) { prompt in
-            Button(
-                prompt.storedFingerprint == nil
-                    ? "Trust and Connect" : "Trust New Key and Connect",
-                role: prompt.storedFingerprint == nil ? nil : .destructive
-            ) {
-                session.respondToHostKeyPrompt(accept: true)
-            }
-            Button("Cancel", role: .cancel) {
-                session.respondToHostKeyPrompt(accept: false)
-            }
-        } message: { prompt in
-            let server = "\(prompt.host):\(prompt.port)"
-            let key = "\(prompt.candidate.fingerprint) (\(prompt.candidate.keyType))"
-            if let stored = prompt.storedFingerprint {
-                Text("The key for \(server) does not match the recorded one. The server may have been reconfigured, or this could be a man-in-the-middle attack.\n\nRecorded: \(stored)\nPresented: \(key)\n\nDo not connect unless you expected this change.")
-            } else {
-                Text("Key fingerprint for \(server):\n\n\(key)\n\nVerify it matches the server's own key, e.g. by running: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
-            }
-        }
-        .alert(
-            "Connection Failed",
-            isPresented: Binding(
-                get: { session.lastError != nil },
-                set: { if !$0 { session.clearError() } }
-            ),
-            presenting: session.lastError
-        ) { _ in
-            Button("OK", role: .cancel) { session.clearError() }
-        } message: { error in
-            Text(error)
-        }
+        // Session-level alerts (host key trust, connection failure) live at
+        // the root (ContentView), not here: starting a connection now moves
+        // the tab to the terminal page, so this view may not even be on
+        // screen when they fire.
         .onAppear {
             reload()
             consumeNewConnectionRequest()
@@ -111,7 +75,6 @@ struct HomeView: View {
                         row(connection)
                     }
                     .foregroundStyle(.primary)
-                    .disabled(session.state == .connecting)
                     .swipeActions {
                         Button("Delete", role: .destructive) { delete(connection) }
                     }
@@ -127,11 +90,6 @@ struct HomeView: View {
                         "No Saved Connections",
                         systemImage: "server.rack",
                         description: Text("Tap + to add a server."))
-                }
-                if session.state == .connecting {
-                    ProgressView("Connecting…")
-                        .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
             // No title: the sidebar already names the selected category,

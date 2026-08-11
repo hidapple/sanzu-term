@@ -124,9 +124,18 @@ final class TerminalSessionModel: Identifiable {
             decide: decision)
     }
 
+    /// Generation counter for connection attempts. Bumped by every connect
+    /// and cancel, and captured by each attempt's callbacks: a callback
+    /// whose generation no longer matches belongs to a cancelled (or
+    /// superseded) attempt and is dropped, so a late success, failure, or
+    /// buffered output can never leak into a newer session.
+    @ObservationIgnored private var connectGeneration = 0
+
     func connect(config: SSHConnectionConfig) {
         guard state != .connecting, state != .connected else { return }
         expectingDisconnect = false
+        connectGeneration += 1
+        let generation = connectGeneration
         guard let engine = TerminalEngine(
             cols: UInt16(Self.cols), rows: UInt16(Self.rows))
         else {
@@ -149,7 +158,7 @@ final class TerminalSessionModel: Identifiable {
                     config: config,
                     validateHostKey: { [weak self] candidate, decision in
                         Task { @MainActor in
-                            guard let self else {
+                            guard let self, generation == self.connectGeneration else {
                                 decision(false)
                                 return
                             }
@@ -157,18 +166,44 @@ final class TerminalSessionModel: Identifiable {
                         }
                     },
                     onOutput: { [weak self] bytes in
-                        Task { @MainActor in self?.didReceive(bytes) }
+                        Task { @MainActor in
+                            guard let self, generation == self.connectGeneration else { return }
+                            self.didReceive(bytes)
+                        }
                     },
                     onClose: { [weak self] error in
-                        Task { @MainActor in self?.didClose(error) }
+                        Task { @MainActor in
+                            guard let self, generation == self.connectGeneration else { return }
+                            self.didClose(error)
+                        }
                     })
+                guard generation == self.connectGeneration else {
+                    // Cancelled while the handshake was in flight; the user
+                    // has already moved on — tear the late connection down.
+                    connection.disconnect()
+                    return
+                }
                 self.connection = connection
                 self.state = .connected
             } catch {
+                guard generation == self.connectGeneration else { return }
                 self.state = .failed(String(describing: error))
                 self.engine = nil
             }
         }
+    }
+
+    /// Abort an in-flight connection attempt (the Cancel button on the
+    /// connecting page, or closing a connecting tab). Bumping the
+    /// generation makes every callback of the attempt stale; a pending
+    /// host-key prompt is answered "no" so a parked handshake unblocks
+    /// and fails quietly.
+    func cancelConnect() {
+        guard state == .connecting else { return }
+        connectGeneration += 1
+        respondToHostKeyPrompt(accept: false)
+        engine = nil
+        state = .disconnected
     }
 
     func send(_ text: String) {
@@ -182,6 +217,12 @@ final class TerminalSessionModel: Identifiable {
     @ObservationIgnored private var expectingDisconnect = false
 
     func disconnect() {
+        // Closing a tab that is still connecting is a cancel, not a
+        // disconnect — there is no connection to close yet.
+        if state == .connecting {
+            cancelConnect()
+            return
+        }
         expectingDisconnect = true
         connection?.disconnect()
         connection = nil

@@ -335,6 +335,12 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
   (選択でないのに色が残る不具合)とは別物。
   参考: 2カラム固定なら`NavigationSplitView { サイドバー } detail: { 詳細 }`もあるが、
   横⇄縦を切り替えたい今回はsidebarAdaptable TabViewを採用した
+- **`ViewModifier`(セッション系アラートの束ね)** — 複数のモディファイアを
+  1つの部品にまとめて再利用/整理する仕組み。`struct X: ViewModifier` の
+  `body(content:)` に「`content` へ何を付けるか」を書き、`.modifier(X(...))`で適用する。
+  SanzuTermでは`ContentView`の`SessionAlerts`が例: ホスト鍵確認と接続失敗の
+  2つの`.alert`を束ねてルートに常設している(アラートはページ(HomeView/TerminalScreen)
+  ではなくセッションの関心事なので、ページ遷移をまたいで表示できる場所=ルートに置く)
 - **`Menu`** — タップでドロップダウンを出すボタン(+ボタン→生成/インポートの選択)
 - **`swipeActions` / `contextMenu`** — リスト行のスワイプ操作と長押しメニュー
 - **`TextEditor`** — 複数行テキスト入力(鍵ペースト欄)。`TextField`の複数行版

@@ -1,23 +1,26 @@
 import SwiftUI
 
-/// Root: the tab strip over the active tab's content — a terminal when
-/// connected, the home screen otherwise (Safari model). Closing sessions
-/// happens via the tab close buttons.
+/// Root: the tab strip over the active tab's page. A tab is on the
+/// terminal page (TerminalScreen) from the moment a connection attempt
+/// starts, and on the home page otherwise (Safari model). Session-level
+/// alerts (host-key trust, connection failure) are attached here — they
+/// belong to the session, not to a page, so they surface whichever page
+/// the tab currently shows and survive the failure-drop back to home.
 struct ContentView: View {
     @State private var manager = SessionManager()
 
     var body: some View {
         VStack(spacing: 0) {
-            // Hidden when the only tab is an idle home screen: the sidebar
-            // already provides everything and the bare + is redundant. It
-            // returns the moment a session (chip) exists.
+            // Hidden when the only tab is an idle home screen: the home
+            // page already provides everything and the bare + is
+            // redundant. It returns the moment a session (chip) exists.
             if manager.showsTabStrip {
                 TabStripView(manager: manager)
             }
             if let tab = manager.activeTab {
                 Group {
                     switch tab.state {
-                    case .connected:
+                    case .connected, .connecting:
                         TerminalScreen(session: tab)
                     default:
                         HomeView(session: tab)
@@ -30,29 +33,59 @@ struct ContentView: View {
             }
         }
         .tint(.sanzuAccent)
+        .modifier(SessionAlerts(session: manager.activeTab))
     }
 }
 
-private struct TerminalScreen: View {
-    var session: TerminalSessionModel
+/// Host-key trust prompt and connection-failure alert for the active
+/// tab's session. The host-key prompt fires mid-handshake (terminal
+/// page); the failure alert shows after the tab dropped back to home —
+/// attaching both at the root covers every combination.
+private struct SessionAlerts: ViewModifier {
+    var session: TerminalSessionModel?
 
-    @AppStorage("terminalFontSize") private var fontSize = 14.0
-
-    var body: some View {
-        ZStack {
-            Color(cgColor: (session.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
-                .ignoresSafeArea()
-            // The grid fills the safe area; layout changes (rotation,
-            // keyboard, Split View) report a new cols x rows and the
-            // terminal resizes to fit. No scrolling: the grid IS the
-            // viewport (scrollback comes later).
-            TerminalGridView(
-                snapshot: session.snapshot,
-                fontSize: fontSize,
-                onInput: { session.send($0) },
-                onGridSizeChange: { cols, rows, cellPx in
-                    session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
-                })
-        }
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                session?.hostKeyPrompt?.storedFingerprint == nil
+                    ? "First Time Connecting to This Server"
+                    : "⚠️ Server Key Has Changed",
+                isPresented: Binding(
+                    get: { session?.hostKeyPrompt != nil },
+                    set: { if !$0 { session?.respondToHostKeyPrompt(accept: false) } }
+                ),
+                presenting: session?.hostKeyPrompt
+            ) { prompt in
+                Button(
+                    prompt.storedFingerprint == nil
+                        ? "Trust and Connect" : "Trust New Key and Connect",
+                    role: prompt.storedFingerprint == nil ? nil : .destructive
+                ) {
+                    session?.respondToHostKeyPrompt(accept: true)
+                }
+                Button("Cancel", role: .cancel) {
+                    session?.respondToHostKeyPrompt(accept: false)
+                }
+            } message: { prompt in
+                let server = "\(prompt.host):\(prompt.port)"
+                let key = "\(prompt.candidate.fingerprint) (\(prompt.candidate.keyType))"
+                if let stored = prompt.storedFingerprint {
+                    Text("The key for \(server) does not match the recorded one. The server may have been reconfigured, or this could be a man-in-the-middle attack.\n\nRecorded: \(stored)\nPresented: \(key)\n\nDo not connect unless you expected this change.")
+                } else {
+                    Text("Key fingerprint for \(server):\n\n\(key)\n\nVerify it matches the server's own key, e.g. by running: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+                }
+            }
+            .alert(
+                "Connection Failed",
+                isPresented: Binding(
+                    get: { session?.lastError != nil },
+                    set: { if !$0 { session?.clearError() } }
+                ),
+                presenting: session?.lastError
+            ) { _ in
+                Button("OK", role: .cancel) { session?.clearError() }
+            } message: { error in
+                Text(error)
+            }
     }
 }

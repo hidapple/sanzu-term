@@ -321,6 +321,12 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
 - **`.textSelection(.enabled)`** — `Text`を選択・コピー可能にする(公開鍵表示)
 - **`@Environment(\.dismiss)`** — 「自分を閉じる」操作の取得。シートやフルスクリーン
   カバーの中から呼ぶと自分が閉じる
+- **`ContentUnavailableView`** — 「まだ何もない」状態の定型UI(アイコン+タイトル+
+  説明)。ホーム画面の空状態で使用。自前でVStackを組むよりOS標準の見た目になる
+- **`.overlay`** — Viewの上に別レイヤーを重ねるモディファイア(接続中の
+  ProgressViewをリストに重ねる等)。ZStackのモディファイア版
+- **ツールバーの`secondaryAction`** — 優先度の低いボタンはiPadでは「…」メニューに
+  自動収納される(鍵管理ボタンがこれ)。画面幅に応じてOSが出し分ける
 
 ## 6. UIKitに降りる — UIViewRepresentable
 

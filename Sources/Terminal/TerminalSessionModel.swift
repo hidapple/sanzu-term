@@ -57,6 +57,22 @@ final class TerminalSessionModel {
         snapshot = engine.snapshot()
     }
 
+    /// The failure message when the session is in the failed state.
+    var lastError: String? {
+        if case .failed(let message) = state { return message }
+        return nil
+    }
+
+    func clearError() {
+        if case .failed = state { state = .disconnected }
+    }
+
+    /// Surface an app-level connection problem (e.g. a saved connection
+    /// referencing a deleted key) through the same error UI.
+    func reportError(_ message: String) {
+        state = .failed(message)
+    }
+
     func respondToHostKeyPrompt(accept: Bool) {
         guard let prompt = hostKeyPrompt else { return }
         hostKeyPrompt = nil

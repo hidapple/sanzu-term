@@ -72,6 +72,8 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
 | `Sources/SSH/KeyStore.swift` | SSH鍵のKeychainストア(生成・インポート・一覧・削除、公開鍵導出) |
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
+| `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
+| `Sources/HomeView.swift` | ホーム画面(接続先一覧・タップで接続・編集シート)+TOFU/エラーアラート |
 | `Sources/ContentView.swift` | 接続フォーム → ターミナル画面の切り替え |
 | `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
 | `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
@@ -302,12 +304,18 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
 (`begin_update` / `end_update`)に移行して、ロック保持時間を最小化する設計余地がある
 (render.h のコメント参照)。
 
-## 6. UI層(ContentView / TerminalSessionModel)
+## 6. UI層(HomeView / ContentView / TerminalSessionModel)
 
 - `TerminalSessionModel` が状態機械: `disconnected → connecting → connected`、
   失敗・切断で `failed(String)` / `disconnected` へ
 - `@Observable` なので `snapshot` プロパティの更新だけでSwiftUIが再描画する
-- `ContentView` は `state` に応じて接続フォーム ⇄ ターミナル画面を切り替え
+- `ContentView` は `state` に応じて **ホーム画面 ⇄ ターミナル画面** を切り替え
+- **ホーム画面(2026-08-11〜)**: 保存済み接続先の一覧が起動画面。
+  行タップで即接続、スワイプ削除、長押しで編集。ツールバーから新規追加と鍵管理。
+  接続先メタデータは `ConnectionStore`(JSON)、**パスワードだけKeychain**
+  (接続先UUIDをアカウント名に個別保存。編集画面のパスワード欄は常に空で始まり、
+  空のまま保存すると既存値を維持=秘密をUIに読み戻さない方針)。
+  TOFU指紋アラートと接続エラーアラートはホーム画面にぶら下がる
 - **dev用ショートカット**: 環境変数 `SANZU_DEV_SSH` にJSONパスを渡すと起動時に自動接続する。
   シミュレータをCLIから動かして検証するためのもの:
 
@@ -328,6 +336,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |
 | 描画性能 | CPU全面再描画 | 実用上問題が出たらMetal+グリフアトラス+dirty tracking差分描画へ。TerminalSnapshot境界の下だけ差し替え |
 | UI磨き込み | 実機で発見済みの課題あり | ①ターミナル文字がiPadのステータスバー(時刻等)と重なる(2026-08-09実機で確認。セーフエリア処理の見直し) ②キーボード表示時にカーソル行が画面上方の表示範囲外へ出る(同日実機で確認。リサイズ時のカーソル可視性アンカリング) ③接続中にキャンセルできない ④接続タイムアウトが長い/進捗が見えない ⑤ハードウェアキーボード接続時、キーバーだけが画面下に浮いてvim等のUIと重なる(キーバーをソフトキーボード表示時のみに限定するか、レイアウトに算入する) ⑥セッションを閉じる操作が`exit`入力のみ——UIからバツで切断できる導線も必要(2026-08-09ユーザー提案。ホーム画面/セッション管理UIの設計材料)。最終的なUI調整フェーズでまとめて対応 |
+| ホーム画面 | 接続先の保存・一覧・タップ接続・編集を実装(2026-08-11) | 設定画面、known_hosts管理UI、複数同時セッション(タブ/ウィンドウ)、接続先の並べ替え・検索 |
 | ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |
 | 認証方式 | パスワード / ed25519鍵(**鍵管理UI実装済み・実機検証済み 2026-08-10**: アプリ内で生成した鍵で鍵認証専用サーバーへのログイン成功。アプリ内生成が主経路・ペーストインポート併設・秘密鍵はKeychain保存でエクスポート不可・複数鍵の名前付き管理)。認証失敗はフェーズ付きエラーで即時報告 | パスフレーズ付き鍵のインポート、RSA/ECDSA、keyboard-interactive(NIOSSH未対応)、Secure Enclave(P-256のみのため要検討)、「この鍵をサーバーに登録」ヘルパー(ssh-copy-id相当) |
 

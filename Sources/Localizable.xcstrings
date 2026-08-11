@@ -200,6 +200,66 @@
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "アプリ内で生成する方が安全です。ペーストされた秘密鍵はクリップボードを経由しています。" } }
       }
+    },
+    "No Saved Connections" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存された接続先がありません" } }
+      }
+    },
+    "Tap + to add a server." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "+ をタップしてサーバーを追加してください。" } }
+      }
+    },
+    "Edit" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "編集" } }
+      }
+    },
+    "Connection Failed" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続に失敗しました" } }
+      }
+    },
+    "The key for this connection no longer exists." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "この接続先に設定された鍵が見つかりません(削除された可能性があります)。" } }
+      }
+    },
+    "Name (optional)" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "名前(任意)" } }
+      }
+    },
+    "Password (unchanged if empty)" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "パスワード(空欄なら変更しない)" } }
+      }
+    },
+    "Save & Connect" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存して接続" } }
+      }
+    },
+    "New Connection" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規接続先" } }
+      }
+    },
+    "Edit Connection" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続先を編集" } }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "保存" } }
+      }
+    },
+    "OK" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "OK" } }
+      }
     }
   },
   "version" : "1.0"

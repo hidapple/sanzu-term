@@ -452,6 +452,33 @@ first responderは解除しない**。そのため次のタップで `becomeFirs
   (becomeは次のランループへ。同一タイミングだと進行中のresignと競合して失敗する)
 - first responderでキーボード表示中 → 何もしない(将来ここがカーソル移動・選択になる)
 
+### キーボードのジオメトリ — SwiftUI自動回避の罠と手動管理
+
+SwiftUIは既定で「キーボード回避」を行う: キーボード領域がセーフエリアの一種
+(`SafeAreaRegions.keyboard`)としてレイアウトに差し込まれる。TextField中心の
+フォームには便利だが、SanzuTermでは**レイアウトを縮める代わりに全体を上へ
+平行移動**させる挙動になり、タブストリップとターミナル上部行が画面外へ消えた
+(フレームをNSLogで実測して確認。ビュー原点が y=74 → y=-137)。
+
+対処は2点セット:
+
+- **`.ignoresSafeArea(.keyboard)`** をルートViewに付けて自動回避を丸ごと無効化。
+  `ignoresSafeArea` は「edges(上下左右)」と「regions(通常のセーフエリア/
+  キーボード)」の2軸で指定でき、`.keyboard` は領域だけを無視する。
+  シート(`.sheet`)は独立した表示コンテキストなので、シート内のフォームでは
+  自動回避が生き続ける——だからルートで切っても接続編集フォームは壊れない
+- **`UIResponder.keyboardWillChangeFrameNotification`** をUIKit側(グリッド)で
+  購読し、キーボード矩形(userInfoの `keyboardFrameEndUserInfoKey`、スクリーン座標)
+  をウィンドウ座標に変換してビューとの交差高さを計算。その分を引いた高さで
+  行数を計算し直す。show/hide/高さ変化(絵文字キーボード等)を1つの通知で拾える
+
+もう1つの罠: **`intrinsicContentSize` のフィードバックループ**。UIViewの
+「固有サイズ」をグリッドの現在サイズ(列×行)から返していると、
+行数報告→端末リサイズ→スナップショット変化→固有サイズ変化→SwiftUI再レイアウト
+→ビューサイズ変化→行数報告…という循環ができてレイアウトが振動する
+(実測: rows 64→58→61→59→60と減衰振動)。「サイズは常に親(SwiftUI)が決め、
+ビューは従うだけ」に一本化して解決した(`intrinsicContentSize` は実装しない)。
+
 ### UITextInput — IME対応のテキスト入力protocol
 
 テキスト入力protocolは2段階ある:

@@ -31,12 +31,14 @@ struct TerminalGridView: UIViewRepresentable {
 /// for a Metal renderer behind the same `TerminalSnapshot` boundary once
 /// SSH IO makes redraw frequency matter.
 final class TerminalGridUIView: UIView {
+    // NOTE: deliberately no intrinsicContentSize override — the view must
+    // always follow the size SwiftUI proposes, never drive it. Publishing
+    // the grid size as intrinsic creates a feedback loop (report rows →
+    // snapshot resize → intrinsic change → SwiftUI re-layout → report…)
+    // that visibly oscillates when the keyboard changes the layout.
     var snapshot: TerminalSnapshot? {
         didSet {
             setNeedsDisplay()
-            if (snapshot?.cols, snapshot?.rows) != (oldValue?.cols, oldValue?.rows) {
-                invalidateIntrinsicContentSize()
-            }
         }
     }
 
@@ -60,19 +62,54 @@ final class TerminalGridUIView: UIView {
     private var metrics = FontMetrics(size: 14)
     private var lastReportedGrid: (cols: Int, rows: Int) = (0, 0)
 
+    /// Height of the keyboard (incl. the accessory key bar) currently
+    /// covering the bottom of this view, tracked from
+    /// keyboardWillChangeFrame. The grid sizes itself to the area above
+    /// it. We handle the keyboard HERE instead of relying on SwiftUI's
+    /// keyboard avoidance because the automatic avoidance translates the
+    /// whole layout upward (tab strip and top terminal rows slide
+    /// off-screen) instead of resizing the grid; the terminal page opts
+    /// out via .ignoresSafeArea(.keyboard) and this inset does the rest.
+    private var keyboardOverlap: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        // Report the cell grid that fits the new bounds; the session
-        // resizes the terminal and remote PTY to match. Deduped so
-        // repeated layout passes at the same size stay silent.
+        // Report the cell grid that fits the usable bounds (above the
+        // keyboard); the session resizes the terminal and remote PTY to
+        // match, and the shell reflows — the view itself never moves.
+        // Deduped so repeated layout passes at the same size stay silent.
         let cols = Int(bounds.width / metrics.cellSize.width)
-        let rows = Int(bounds.height / metrics.cellSize.height)
+        let rows = Int((bounds.height - keyboardOverlap) / metrics.cellSize.height)
         guard cols >= 2, rows >= 2, (cols, rows) != lastReportedGrid else { return }
         lastReportedGrid = (cols, rows)
         let scale = window?.screen.scale ?? 2
         onGridSizeChange?(cols, rows, (
             width: Int(metrics.cellSize.width * scale),
             height: Int(metrics.cellSize.height * scale)))
+    }
+
+    /// Recompute how much of this view the keyboard covers. Uses the
+    /// intersection in window coordinates so it is exact wherever the
+    /// view sits; a floating/split keyboard (narrower than the view) is
+    /// ignored — resizing the grid for a keyboard that covers a corner
+    /// would be worse than letting it overlap.
+    @objc private func keyboardWillChangeFrame(_ notification: Notification) {
+        guard let window,
+              let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
+                as? CGRect
+        else { return }
+        let keyboardInWindow = window.convert(endFrame, from: window.screen.coordinateSpace)
+        let viewInWindow = convert(bounds, to: window)
+        let intersection = viewInWindow.intersection(keyboardInWindow)
+        let overlap: CGFloat
+        if intersection.isNull || intersection.width < viewInWindow.width * 0.9 {
+            overlap = 0
+        } else {
+            overlap = intersection.height
+        }
+        guard overlap != keyboardOverlap else { return }
+        keyboardOverlap = overlap
+        setNeedsLayout()
     }
 
     override init(frame: CGRect) {
@@ -89,6 +126,12 @@ final class TerminalGridUIView: UIView {
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardDidHide),
             name: UIResponder.keyboardDidHideNotification, object: nil)
+        // Keyboard geometry (show/hide/height change, incl. the accessory
+        // bar): the grid resizes itself to the uncovered area — see
+        // keyboardWillChangeFrame(_:).
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChangeFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
     }
 
     required init?(coder: NSCoder) {
@@ -213,6 +256,17 @@ final class TerminalGridUIView: UIView {
     @objc private func keyboardDidShow() { keyboardVisible = true }
     @objc private func keyboardDidHide() { keyboardVisible = false }
 
+    /// Dev-only (SANZU_DEV_AUTOFOCUS=1): grab first responder as soon as
+    /// the view lands in a window, so CLI-driven simulator runs can bring
+    /// up the software keyboard without a tap (simctl cannot tap).
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, onInput != nil,
+           ProcessInfo.processInfo.environment["SANZU_DEV_AUTOFOCUS"] == "1" {
+            DispatchQueue.main.async { self.becomeFirstResponder() }
+        }
+    }
+
     @objc private func didTap() {
         if !isFirstResponder {
             becomeFirstResponder()
@@ -326,13 +380,6 @@ final class TerminalGridUIView: UIView {
         let caretX = origin.x + preeditPrefixWidth(
             upTo: preedit.selectedRange.location + preedit.selectedRange.length)
         ctx.fill(CGRect(x: caretX, y: origin.y + 1, width: 2, height: cellHeight - 2))
-    }
-
-    override var intrinsicContentSize: CGSize {
-        guard let snapshot else { return .zero }
-        return CGSize(
-            width: CGFloat(snapshot.cols) * metrics.cellSize.width,
-            height: CGFloat(snapshot.rows) * metrics.cellSize.height)
     }
 
     override func draw(_ rect: CGRect) {

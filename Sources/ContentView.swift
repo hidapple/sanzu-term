@@ -33,6 +33,13 @@ struct ContentView: View {
             }
         }
         .tint(.sanzuAccent)
+        // Opt the whole window content out of SwiftUI's keyboard
+        // avoidance: it translates the layout upward (tab strip and top
+        // terminal rows slide off screen) instead of resizing. The grid
+        // view tracks the keyboard frame itself and shrinks the terminal
+        // to the uncovered area; nothing else here takes text input
+        // (sheets present in their own context and keep avoidance).
+        .ignoresSafeArea(.keyboard)
         .modifier(SessionAlerts(session: manager.activeTab))
     }
 }

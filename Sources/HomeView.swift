@@ -143,7 +143,11 @@ struct HomeView: View {
         }
         .onAppear {
             reload()
+            consumeNewConnectionRequest()
             autoConnectFromDevConfig()
+        }
+        .onChange(of: session.wantsNewConnectionSheet) { _, _ in
+            consumeNewConnectionRequest()
         }
     }
 
@@ -185,24 +189,7 @@ struct HomeView: View {
     }
 
     private func connect(_ connection: SavedConnection) {
-        let auth: SSHConnectionConfig.Auth
-        switch connection.auth {
-        case .password:
-            auth = .password(store.password(for: connection.id) ?? "")
-        case .key(let keyID):
-            guard let privateKey = keyStore.privateKey(id: keyID) else {
-                session.reportError("The key for this connection no longer exists.")
-                return
-            }
-            auth = .ed25519Key(privateKey)
-        }
-        session.connect(config: SSHConnectionConfig(
-            host: connection.host,
-            port: connection.port,
-            username: connection.username,
-            auth: auth,
-            cols: TerminalSessionModel.cols,
-            rows: TerminalSessionModel.rows))
+        ConnectionLauncher.connect(connection, in: session)
     }
 
     private func delete(_ connection: SavedConnection) {
@@ -214,9 +201,20 @@ struct HomeView: View {
         connections = store.list()
     }
 
+    /// Opened via the tab strip's "New Connection…": present the editor.
+    private func consumeNewConnectionRequest() {
+        guard session.wantsNewConnectionSheet else { return }
+        session.wantsNewConnectionSheet = false
+        editingConnection = SavedConnection(host: "", username: "")
+    }
+
     /// Dev-only: SANZU_DEV_SSH env var points at JSON
     /// {"host":..,"port":..,"user":..,"keyPath":..} with an unencrypted
     /// ed25519 key; auto-connects for CLI-driven simulator runs.
+    /// Fires once per process (not per tab — every new tab shows a fresh
+    /// HomeView and would otherwise reconnect).
+    private static var devAutoConnectFired = false
+
     private func autoConnectFromDevConfig() {
         struct DevConfig: Decodable {
             var host: String
@@ -225,14 +223,17 @@ struct HomeView: View {
             var keyPath: String
             var autoTrustHostKey: Bool?
         }
-        guard session.state == .disconnected,
+        guard !Self.devAutoConnectFired,
+              session.state == .disconnected,
               let path = ProcessInfo.processInfo.environment["SANZU_DEV_SSH"],
               let data = FileManager.default.contents(atPath: path),
               let config = try? JSONDecoder().decode(DevConfig.self, from: data),
               let pem = try? String(contentsOfFile: config.keyPath, encoding: .utf8),
               let key = try? OpenSSHPrivateKey.parseEd25519(pem: pem)
         else { return }
+        Self.devAutoConnectFired = true
         session.autoTrustNewHostKeys = config.autoTrustHostKey ?? false
+        session.title = config.host
         session.connect(config: SSHConnectionConfig(
             host: config.host,
             port: config.port,

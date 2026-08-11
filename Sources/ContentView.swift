@@ -1,17 +1,27 @@
 import SwiftUI
 
-/// Root: the home screen (saved connections) until a session is live,
-/// then the terminal.
+/// Root: the tab strip over the active tab's content — a terminal when
+/// connected, the home screen otherwise (Safari model). Closing sessions
+/// happens via the tab close buttons.
 struct ContentView: View {
-    @State private var session = TerminalSessionModel()
+    @State private var manager = SessionManager()
 
     var body: some View {
-        Group {
-            switch session.state {
-            case .connected:
-                TerminalScreen(session: session)
-            default:
-                HomeView(session: session)
+        VStack(spacing: 0) {
+            TabStripView(manager: manager)
+            if let tab = manager.activeTab {
+                Group {
+                    switch tab.state {
+                    case .connected:
+                        TerminalScreen(session: tab)
+                    default:
+                        HomeView(session: tab)
+                    }
+                }
+                // Re-create the content views when switching tabs so each
+                // tab gets fresh view state (grid views re-report their
+                // size for the newly shown session).
+                .id(tab.id)
             }
         }
         .tint(.sanzuAccent)
@@ -21,11 +31,10 @@ struct ContentView: View {
 private struct TerminalScreen: View {
     var session: TerminalSessionModel
 
-    @State private var showDisconnectConfirm = false
     @AppStorage("terminalFontSize") private var fontSize = 14.0
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             Color(cgColor: (session.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
                 .ignoresSafeArea()
             // The grid fills the safe area; layout changes (rotation,
@@ -39,29 +48,6 @@ private struct TerminalScreen: View {
                 onGridSizeChange: { cols, rows, cellPx in
                     session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
                 })
-            // Session close without typing exit (user request 2026-08-09).
-            // Translucent so the terminal content underneath stays legible;
-            // a confirmation guards against accidental taps.
-            Button {
-                showDisconnectConfirm = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(10)
-                    .background(.white.opacity(0.15), in: Circle())
-            }
-            .padding(.top, 8)
-            .padding(.trailing, 12)
-            .confirmationDialog(
-                "Disconnect from the server?",
-                isPresented: $showDisconnectConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Disconnect", role: .destructive) {
-                    session.disconnect()
-                }
-            }
         }
     }
 }

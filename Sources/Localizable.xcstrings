@@ -261,6 +261,26 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "OK" } }
       }
     },
+    "New Connection…" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規接続先…" } }
+      }
+    },
+    "New Tab" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新規タブ" } }
+      }
+    },
+    "Close Tab" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "タブを閉じる" } }
+      }
+    },
+    "Disconnect and close this tab?" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "切断してこのタブを閉じますか?" } }
+      }
+    },
     "Disconnect from the server?" : {
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "サーバーから切断しますか?" } }

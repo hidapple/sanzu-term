@@ -6,7 +6,20 @@ import Observation
 /// SSH. Lives on the main actor — SSH callbacks hop here via Task.
 @MainActor
 @Observable
-final class TerminalSessionModel {
+final class TerminalSessionModel: Identifiable {
+    /// Stable identity for tab tracking.
+    let id = UUID()
+
+    /// Display name for the tab (the saved connection's name); empty
+    /// while the tab is an unconnected "new tab".
+    var title = ""
+
+    /// One-shot: the tab strip's "New Connection…" menu item sets this on
+    /// the target tab, and its home screen consumes it to present the
+    /// connection editor. Observable so it works whether the home tab is
+    /// newly created (onAppear) or an already-showing reused tab
+    /// (onChange).
+    var wantsNewConnectionSheet = false
     enum State: Equatable {
         case disconnected
         case connecting

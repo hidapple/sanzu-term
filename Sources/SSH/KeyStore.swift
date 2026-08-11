@@ -36,6 +36,8 @@ struct KeyStore {
     private struct Record: Codable {
         var name: String
         var seed: Data
+        /// nil (pre-existing records) means generated in the app.
+        var imported: Bool?
     }
 
     enum KeyStoreError: Error, CustomStringConvertible {
@@ -75,7 +77,8 @@ struct KeyStore {
             return SSHKeyInfo(
                 id: id,
                 name: record.name,
-                publicKeyOpenSSH: Self.openSSHPublicKey(of: key))
+                publicKeyOpenSSH: Self.openSSHPublicKey(
+                    of: key, comment: Self.comment(for: record)))
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -100,17 +103,19 @@ struct KeyStore {
     /// Generate a fresh ed25519 key on device. The private part goes
     /// straight into the keychain and is never surfaced again.
     func create(name: String) throws -> SSHKeyInfo {
-        try store(name: name, key: Curve25519.Signing.PrivateKey())
+        try store(name: name, key: Curve25519.Signing.PrivateKey(), imported: false)
     }
 
     /// Import a pasted OpenSSH private key (unencrypted ed25519 only).
     func importKey(name: String, pem: String) throws -> SSHKeyInfo {
-        try store(name: name, key: OpenSSHPrivateKey.parseEd25519(pem: pem))
+        try store(name: name, key: OpenSSHPrivateKey.parseEd25519(pem: pem), imported: true)
     }
 
     func rename(id: UUID, to name: String) throws {
-        guard let key = privateKey(id: id) else { throw KeyStoreError.malformedRecord }
-        try update(id: id, record: Record(name: name, seed: key.rawRepresentation))
+        guard let record = record(id: id) else { throw KeyStoreError.malformedRecord }
+        var renamed = record
+        renamed.name = name
+        try update(id: id, record: renamed)
     }
 
     func delete(id: UUID) {
@@ -122,9 +127,25 @@ struct KeyStore {
         SecItemDelete(query as CFDictionary)
     }
 
-    private func store(name: String, key: Curve25519.Signing.PrivateKey) throws -> SSHKeyInfo {
+    private func record(id: UUID) -> Record? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: id.uuidString,
+            kSecReturnData as String: true,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data
+        else { return nil }
+        return try? JSONDecoder().decode(Record.self, from: data)
+    }
+
+    private func store(
+        name: String, key: Curve25519.Signing.PrivateKey, imported: Bool
+    ) throws -> SSHKeyInfo {
         let id = UUID()
-        let record = Record(name: name, seed: key.rawRepresentation)
+        let record = Record(name: name, seed: key.rawRepresentation, imported: imported)
         let data = try JSONEncoder().encode(record)
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -136,7 +157,9 @@ struct KeyStore {
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else { throw KeyStoreError.keychain(status) }
         return SSHKeyInfo(
-            id: id, name: name, publicKeyOpenSSH: Self.openSSHPublicKey(of: key))
+            id: id, name: name,
+            publicKeyOpenSSH: Self.openSSHPublicKey(
+                of: key, comment: Self.comment(for: record)))
     }
 
     private func update(id: UUID, record: Record) throws {
@@ -154,14 +177,30 @@ struct KeyStore {
 
     // MARK: Public key derivation
 
-    /// Build the "ssh-ed25519 <base64>" authorized_keys form: the base64
-    /// payload is the SSH wire format — length-prefixed "ssh-ed25519"
-    /// string followed by the length-prefixed 32-byte public key.
-    static func openSSHPublicKey(of key: Curve25519.Signing.PrivateKey) -> String {
+    /// Build the "ssh-ed25519 <base64> <comment>" authorized_keys form:
+    /// the base64 payload is the SSH wire format — length-prefixed
+    /// "ssh-ed25519" string followed by the length-prefixed 32-byte
+    /// public key. The comment is a free-form label ignored by servers
+    /// but invaluable for telling keys apart in authorized_keys.
+    static func openSSHPublicKey(
+        of key: Curve25519.Signing.PrivateKey, comment: String = ""
+    ) -> String {
         var blob = Data()
         appendSSHString(&blob, Data("ssh-ed25519".utf8))
         appendSSHString(&blob, key.publicKey.rawRepresentation)
-        return "ssh-ed25519 " + blob.base64EncodedString()
+        let base = "ssh-ed25519 " + blob.base64EncodedString()
+        let sanitized = comment
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return sanitized.isEmpty ? base : base + " " + sanitized
+    }
+
+    /// "iPad Air (Generated by SanzuTerm)" — the key's name plus its
+    /// provenance, so multiple app keys stay identifiable server-side.
+    private static func comment(for record: Record) -> String {
+        record.imported == true
+            ? record.name
+            : "\(record.name) (Generated by SanzuTerm)"
     }
 
     private static func appendSSHString(_ data: inout Data, _ value: Data) {

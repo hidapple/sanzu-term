@@ -253,9 +253,11 @@ struct ConnectionEditView: View {
                         .autocorrectionDisabled()
                 }
                 Section("Authentication") {
+                    // Key first: key auth is the SSH-idiomatic default,
+                    // and new connections start in key mode.
                     Picker("Method", selection: usesKey) {
-                        Text("Password").tag(false)
                         Text("SSH Key").tag(true)
+                        Text("Password").tag(false)
                     }
                     .pickerStyle(.segmented)
                     if usesKey.wrappedValue {
@@ -304,6 +306,13 @@ struct ConnectionEditView: View {
             .onAppear {
                 if case .key(let keyID) = connection.auth {
                     selectedKeyID = keyID
+                } else if isNew {
+                    // New connections default to key auth. A sole key is
+                    // preselected; otherwise the picker asks (and offers
+                    // generation for users with no keys yet).
+                    let keys = keyStore.list()
+                    selectedKeyID = keys.count == 1 ? keys[0].id : nil
+                    connection.auth = .key(selectedKeyID ?? UUID())
                 }
             }
             .onChange(of: selectedKeyID) { _, newValue in

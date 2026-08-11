@@ -71,6 +71,8 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
 | `Sources/SSH/KeyStore.swift` | SSH鍵のKeychainストア(生成・インポート・一覧・削除、公開鍵導出) |
+| `Sources/SSH/Keychain.swift` | Keychain(generic-password)の薄いラッパー。`KeyStore`/`ConnectionStore` の秘密保存プリミティブ。アクセシビリティ属性(端末内限定・ロック解除時のみ)を1箇所に集約 |
+| `Sources/SSH/AppSupport.swift` | 非秘密JSONストア(接続先・known_hosts)の保存先パスと原子的書き込みヘルパー |
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
 | `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
 | `Sources/HomeView.swift` | ホーム画面(接続先一覧・タップで接続・編集シート)+TOFU/エラーアラート |

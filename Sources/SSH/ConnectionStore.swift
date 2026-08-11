@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// A saved connection. Everything here is non-secret metadata — the
 /// password (if any) lives in the Keychain keyed by this connection's id,
@@ -31,15 +30,7 @@ struct ConnectionStore {
     private let fileURL: URL
 
     init(fileURL: URL? = nil) {
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let base = FileManager.default.urls(
-                for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            self.fileURL = base
-                .appendingPathComponent("SanzuTerm", isDirectory: true)
-                .appendingPathComponent("connections.json")
-        }
+        self.fileURL = fileURL ?? AppSupport.file("connections.json")
     }
 
     func list() -> [SavedConnection] {
@@ -71,46 +62,28 @@ struct ConnectionStore {
 
     private func write(_ connections: [SavedConnection]) {
         guard let data = try? JSONEncoder().encode(connections) else { return }
-        try? FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
+        AppSupport.write(data, to: fileURL)
     }
 
     // MARK: Passwords (Keychain)
 
     func password(for id: UUID) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.passwordService,
-            kSecAttrAccount as String: id.uuidString,
-            kSecReturnData as String: true,
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
+        guard let data = Keychain.read(service: Self.passwordService, account: id.uuidString)
         else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 
     private func setPassword(_ password: String, for id: UUID) {
-        deletePassword(for: id)
-        guard !password.isEmpty else { return }
-        let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.passwordService,
-            kSecAttrAccount as String: id.uuidString,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: Data(password.utf8),
-        ]
-        SecItemAdd(attributes as CFDictionary, nil)
+        guard !password.isEmpty else {
+            deletePassword(for: id)
+            return
+        }
+        Keychain.write(
+            service: Self.passwordService, account: id.uuidString,
+            data: Data(password.utf8))
     }
 
     private func deletePassword(for id: UUID) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.passwordService,
-            kSecAttrAccount as String: id.uuidString,
-        ]
-        SecItemDelete(query as CFDictionary)
+        Keychain.delete(service: Self.passwordService, account: id.uuidString)
     }
 }

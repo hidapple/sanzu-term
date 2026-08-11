@@ -303,12 +303,21 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
 
 ## 5.6 Keychainとシート群 — 鍵管理UIで使っているもの
 
-- **Keychain**(`Security`フレームワーク、`Sources/SSH/KeyStore.swift`):
+- **Keychain**(`Security`フレームワーク、`Sources/SSH/Keychain.swift`):
   秘密情報のOS管理ストア。`SecItemAdd`/`SecItemCopyMatching`等のC由来APIを
-  辞書で操作する古風な作り。SSH秘密鍵は
+  辞書で操作する古風な作り。SSH秘密鍵もパスワードも
   `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
   (ロック解除中のみ読める・iCloud同期しない・バックアップ移行されない)で保存。
-  known_hosts(公開情報→ただのJSONファイル)との対比がポイント
+  known_hosts(公開情報→ただのJSONファイル)との対比がポイント。
+  この辞書組み立てのボイラープレートは `Keychain`(read/readAll/write/delete)に
+  集約してあり、`KeyStore`(鍵)と`ConnectionStore`(パスワード)が共用する
+  ——アクセシビリティ属性を1つの書き込みパスで書き忘れる事故を防ぐため
+- **caseless enum を名前空間に使うパターン**(`Keychain` / `AppSupport` /
+  `ConnectionLauncher`):`case` を持たない `enum` はインスタンス化できない
+  (`init`が無い)ので、「状態を持たず `static` 関数だけをまとめる箱」として
+  Swiftで慣用的に使われる。`struct` でも書けるが、うっかり
+  `Keychain()` と実体化されないぶん意図が明確。関連する非秘密ファイルの保存先と
+  原子的書き込みは `AppSupport`(`Sources/SSH/AppSupport.swift`)に同じ発想で集約
 - **`.sheet(isPresented:)` / `.sheet(item:)`** — モーダルシート。`item:`版は
   「この値が非nilの間シートが存在する」宣言で、値がシートの内容にもなる
   (鍵詳細で使用)。`Identifiable`が必要

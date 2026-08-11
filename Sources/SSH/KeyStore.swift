@@ -55,22 +55,8 @@ struct KeyStore {
     // MARK: Queries
 
     func list() -> [SSHKeyInfo] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: true,
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
-            return []
-        }
-        return items.compactMap { item in
-            guard let account = item[kSecAttrAccount as String] as? String,
-                  let id = UUID(uuidString: account),
-                  let data = item[kSecValueData as String] as? Data,
+        Keychain.readAll(service: Self.service).compactMap { account, data in
+            guard let id = UUID(uuidString: account),
                   let record = try? JSONDecoder().decode(Record.self, from: data),
                   let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: record.seed)
             else { return nil }
@@ -84,17 +70,7 @@ struct KeyStore {
     }
 
     func privateKey(id: UUID) -> Curve25519.Signing.PrivateKey? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: id.uuidString,
-            kSecReturnData as String: true,
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let record = try? JSONDecoder().decode(Record.self, from: data)
-        else { return nil }
+        guard let record = record(id: id) else { return nil }
         return try? Curve25519.Signing.PrivateKey(rawRepresentation: record.seed)
     }
 
@@ -115,28 +91,15 @@ struct KeyStore {
         guard let record = record(id: id) else { throw KeyStoreError.malformedRecord }
         var renamed = record
         renamed.name = name
-        try update(id: id, record: renamed)
+        try write(id: id, record: renamed)
     }
 
     func delete(id: UUID) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: id.uuidString,
-        ]
-        SecItemDelete(query as CFDictionary)
+        Keychain.delete(service: Self.service, account: id.uuidString)
     }
 
     private func record(id: UUID) -> Record? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: id.uuidString,
-            kSecReturnData as String: true,
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
+        guard let data = Keychain.read(service: Self.service, account: id.uuidString)
         else { return nil }
         return try? JSONDecoder().decode(Record.self, from: data)
     }
@@ -146,32 +109,20 @@ struct KeyStore {
     ) throws -> SSHKeyInfo {
         let id = UUID()
         let record = Record(name: name, seed: key.rawRepresentation, imported: imported)
-        let data = try JSONEncoder().encode(record)
-        let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: id.uuidString,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else { throw KeyStoreError.keychain(status) }
+        try write(id: id, record: record)
         return SSHKeyInfo(
             id: id, name: name,
             publicKeyOpenSSH: Self.openSSHPublicKey(
                 of: key, comment: Self.comment(for: record)))
     }
 
-    private func update(id: UUID, record: Record) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: id.uuidString,
-        ]
+    /// Upsert a record. `Keychain.write` is delete-then-add, so this serves
+    /// both fresh creation (a random UUID never collides) and rename
+    /// (rewriting an existing UUID's value).
+    private func write(id: UUID, record: Record) throws {
         let data = try JSONEncoder().encode(record)
-        let status = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary)
+        let status = Keychain.write(
+            service: Self.service, account: id.uuidString, data: data)
         guard status == errSecSuccess else { throw KeyStoreError.keychain(status) }
     }
 

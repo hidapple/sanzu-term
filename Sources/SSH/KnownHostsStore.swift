@@ -43,15 +43,7 @@ struct KnownHostsStore {
     private let fileURL: URL
 
     init(fileURL: URL? = nil) {
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let base = FileManager.default.urls(
-                for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            self.fileURL = base
-                .appendingPathComponent("SanzuTerm", isDirectory: true)
-                .appendingPathComponent("known_hosts.json")
-        }
+        self.fileURL = fileURL ?? AppSupport.file("known_hosts.json")
     }
 
     private func hostKey(_ host: String, _ port: Int) -> String {
@@ -98,7 +90,7 @@ struct KnownHostsStore {
         var entries = load()
         entries.removeValue(forKey: hostKey(host, port))
         guard let data = try? JSONEncoder().encode(entries) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        AppSupport.write(data, to: fileURL)
     }
 
     func store(_ candidate: HostKeyCandidate, host: String, port: Int) {
@@ -106,10 +98,7 @@ struct KnownHostsStore {
         entries[hostKey(host, port)] = Entry(
             keyType: candidate.keyType, keyBlob: candidate.keyBlob)
         guard let data = try? JSONEncoder().encode(entries) else { return }
-        try? FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
+        AppSupport.write(data, to: fileURL)
     }
 
     /// The stored entry's fingerprint, for mismatch warnings.

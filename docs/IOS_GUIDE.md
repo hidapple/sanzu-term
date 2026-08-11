@@ -324,6 +324,17 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
 - **`NavigationStack` + `.toolbar`** — シート内のタイトルバーとボタン配置。
   `placement: .cancellationAction` / `.confirmationAction` は「役割を伝えると
   位置はOSが決める」流儀(アラートの`role:`と同じ思想)
+- **`TabView` + `.tabViewStyle(.sidebarAdaptable)`(ホーム画面のカテゴリナビ、iOS18)**
+  — 1つの`TabView`が**上部の横タブバー**にも**左の縦サイドバー**にもなり、
+  タブバー左端のトグルでユーザーが切り替えられる(iPadで「横タブ/縦タブどっちがいい?」を
+  実機で選べる)。iOS18の新しい`Tab("タイトル", systemImage:, value:) { 中身 }`構文で
+  各タブを宣言し、`TabView(selection: $選択)`の選択値(SanzuTermは`HomeCategory`列挙)と
+  `value:`を対応させる。各タブの中身は自前の`NavigationStack`を持てる。
+  **幅が狭いと横タブバーに寄る**など環境に応じて出し分く。選択タブがアクセント色で
+  ハイライトされるのは「選択状態の正しい表示」で、§5.5の非選択NavigationLink tint化バグ
+  (選択でないのに色が残る不具合)とは別物。
+  参考: 2カラム固定なら`NavigationSplitView { サイドバー } detail: { 詳細 }`もあるが、
+  横⇄縦を切り替えたい今回はsidebarAdaptable TabViewを採用した
 - **`Menu`** — タップでドロップダウンを出すボタン(+ボタン→生成/インポートの選択)
 - **`swipeActions` / `contextMenu`** — リスト行のスワイプ操作と長押しメニュー
 - **`TextEditor`** — 複数行テキスト入力(鍵ペースト欄)。`TextField`の複数行版

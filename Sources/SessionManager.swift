@@ -27,6 +27,13 @@ final class SessionManager {
         return tabs
     }
 
+    /// Whether to show the tab strip at all. When the only tab is an idle
+    /// home screen there are no chips and the bare + duplicates the home
+    /// screen's own new-connection affordances, so the whole strip is
+    /// hidden for a clean home. Starting a connection makes a chip appear,
+    /// which brings the strip back automatically.
+    var showsTabStrip: Bool { !chipTabs.isEmpty }
+
     init() {
         newTab()
     }

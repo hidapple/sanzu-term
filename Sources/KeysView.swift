@@ -13,6 +13,10 @@ struct KeysView: View {
     var body: some View {
         NavigationStack {
             KeysListView(selectedKeyID: selectedKeyID)
+                // The picker is a standalone sheet with no sidebar to name
+                // it, so it keeps a title (unlike the home detail pane).
+                .navigationTitle("SSH Keys")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
@@ -67,7 +71,6 @@ struct KeysListView: View {
                     }
                 }
             }
-            .navigationTitle("SSH Keys")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {

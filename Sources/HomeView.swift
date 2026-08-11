@@ -1,104 +1,52 @@
 import SwiftUI
 
-/// The app's landing screen: saved connections. Tap a row to connect,
-/// swipe to delete, long-press to edit. Keys management and (later)
-/// settings and known-hosts management hang off the toolbar.
+/// The home screen's navigation categories, used as the `TabView`
+/// selection value.
+enum HomeCategory: Hashable {
+    case connections
+    case sshKeys
+    case knownHosts
+    case settings
+}
+
+/// The app's landing screen: a category navigator (connections, SSH keys,
+/// known hosts, settings) built on the iOS 18 sidebar-adaptable `TabView`,
+/// so the user can switch between a top tab bar and a left sidebar. Tap a
+/// connection to connect, swipe to delete, long-press to edit. Shared
+/// session concerns (host-key/error alerts, the new-connection editor, dev
+/// auto-connect) hang off the container so they work in any category.
 struct HomeView: View {
     @Bindable var session: TerminalSessionModel
 
+    @State private var selection: HomeCategory = .connections
     @State private var connections: [SavedConnection] = []
     @State private var editingConnection: SavedConnection?
-    @State private var showSettings = false
 
     private let store = ConnectionStore()
     private let keyStore = KeyStore()
 
     var body: some View {
-        NavigationStack {
-            List {
-                if !connections.isEmpty {
-                    Section("Connections") {
-                        ForEach(connections) { connection in
-                            Button {
-                                connect(connection)
-                            } label: {
-                                row(connection)
-                            }
-                            .foregroundStyle(.primary)
-                            .disabled(session.state == .connecting)
-                            .swipeActions {
-                                Button("Delete", role: .destructive) { delete(connection) }
-                            }
-                            .contextMenu {
-                                Button("Edit") { editingConnection = connection }
-                                Button("Delete", role: .destructive) { delete(connection) }
-                            }
-                        }
-                    }
-                }
-                // Few enough top-level features that SSH resources earn
-                // home-screen rows instead of hiding behind settings
-                // (user feedback 2026-08-11).
-                Section("SSH") {
-                    NavigationLink {
-                        KeysListView()
-                    } label: {
-                        sshRowLabel("SSH Keys", systemImage: "key.fill")
-                    }
-                    NavigationLink {
-                        KnownHostsView()
-                    } label: {
-                        sshRowLabel("Known Hosts", systemImage: "checkmark.shield.fill")
-                    }
-                }
+        TabView(selection: $selection) {
+            Tab("Connections", systemImage: "server.rack", value: HomeCategory.connections) {
+                connectionsDetail
             }
-            .overlay {
-                if connections.isEmpty {
-                    ContentUnavailableView(
-                        "No Saved Connections",
-                        systemImage: "server.rack",
-                        description: Text("Tap + to add a server."))
-                }
-                if session.state == .connecting {
-                    ProgressView("Connecting…")
-                        .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                }
+            Tab("SSH Keys", systemImage: "key.fill", value: HomeCategory.sshKeys) {
+                NavigationStack { KeysListView() }
             }
-            .listStyle(.insetGrouped)
-            // Full-bleed rows sprawl on a 13-inch iPad; cap the content
-            // width like iPad settings-style apps do.
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("SanzuTerm")
-            // Inline: the title lives in the bar with the toolbar buttons
-            // instead of scrolling with content (user preference over the
-            // default large-title collapse).
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    Button {
-                        editingConnection = SavedConnection(host: "", username: "")
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
+            Tab("Known Hosts", systemImage: "checkmark.shield.fill", value: HomeCategory.knownHosts) {
+                NavigationStack { KnownHostsView() }
+            }
+            Tab("Settings", systemImage: "gearshape", value: HomeCategory.settings) {
+                SettingsView()
             }
         }
+        // iOS 18: a tab bar the user can expand into a left sidebar.
+        .tabViewStyle(.sidebarAdaptable)
         .sheet(item: $editingConnection, onDismiss: reload) { connection in
             ConnectionEditView(
                 connection: connection,
                 isNew: !connections.contains { $0.id == connection.id },
                 onConnect: { saved in connect(saved) })
-        }
-        .sheet(isPresented: $showSettings, onDismiss: reload) {
-            SettingsView()
         }
         .alert(
             session.hostKeyPrompt?.storedFingerprint == nil
@@ -151,17 +99,53 @@ struct HomeView: View {
         }
     }
 
-    /// A NavigationLink label with an explicitly-colored icon. A plain
-    /// `Label(_:systemImage:)` lets the icon inherit the row tint, and after
-    /// pushing then popping the destination the row keeps a highlighted
-    /// state that repaints the icon in the system accent (blue). Pinning
-    /// the foreground style makes the icon immune to that transient state.
-    private func sshRowLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            Image(systemName: systemImage)
-                .foregroundStyle(Color.sanzuAccent)
+    /// The Connections category: the saved-connection list with its + (new
+    /// connection) toolbar button, empty state, and connecting overlay.
+    private var connectionsDetail: some View {
+        NavigationStack {
+            List {
+                ForEach(connections) { connection in
+                    Button {
+                        connect(connection)
+                    } label: {
+                        row(connection)
+                    }
+                    .foregroundStyle(.primary)
+                    .disabled(session.state == .connecting)
+                    .swipeActions {
+                        Button("Delete", role: .destructive) { delete(connection) }
+                    }
+                    .contextMenu {
+                        Button("Edit") { editingConnection = connection }
+                        Button("Delete", role: .destructive) { delete(connection) }
+                    }
+                }
+            }
+            .overlay {
+                if connections.isEmpty {
+                    ContentUnavailableView(
+                        "No Saved Connections",
+                        systemImage: "server.rack",
+                        description: Text("Tap + to add a server."))
+                }
+                if session.state == .connecting {
+                    ProgressView("Connecting…")
+                        .padding(24)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            // No title: the sidebar already names the selected category,
+            // so a detail-pane title just repeats it. Keep the toolbar for
+            // the + (new connection) button.
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        editingConnection = SavedConnection(host: "", username: "")
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
         }
     }
 
@@ -215,10 +199,12 @@ struct HomeView: View {
         connections = store.list()
     }
 
-    /// Opened via the tab strip's "New Connection…": present the editor.
+    /// Opened via the tab strip's "New Connection…": show the Connections
+    /// category and present the editor.
     private func consumeNewConnectionRequest() {
         guard session.wantsNewConnectionSheet else { return }
         session.wantsNewConnectionSheet = false
+        selection = .connections
         editingConnection = SavedConnection(host: "", username: "")
     }
 

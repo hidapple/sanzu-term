@@ -8,7 +8,12 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabStripView(manager: manager)
+            // Hidden when the only tab is an idle home screen: the sidebar
+            // already provides everything and the bare + is redundant. It
+            // returns the moment a session (chip) exists.
+            if manager.showsTabStrip {
+                TabStripView(manager: manager)
+            }
             if let tab = manager.activeTab {
                 Group {
                     switch tab.state {

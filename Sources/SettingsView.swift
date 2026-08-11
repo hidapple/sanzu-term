@@ -1,18 +1,15 @@
 import SwiftUI
 
-/// Settings sheet: SSH resources (keys, trusted hosts), terminal
-/// preferences, and about info. Sections push detail views inside the
-/// sheet's own navigation stack.
+/// Settings pane: terminal preferences and about info. Shown as a category
+/// in the home screen's sidebar (SSH keys and known hosts are their own
+/// sidebar categories). Wraps its own NavigationStack so "Licenses" pushes
+/// within the detail column.
 struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     @AppStorage("terminalFontSize") private var fontSize = 14.0
 
     var body: some View {
         NavigationStack {
             Form {
-                // SSH keys and known hosts live on the home screen
-                // (user feedback 2026-08-11: few enough features to show
-                // them by default); settings keeps preferences and about.
                 Section("Terminal") {
                     Stepper(value: $fontSize, in: 10...24, step: 1) {
                         HStack {
@@ -31,13 +28,8 @@ struct SettingsView: View {
                     }
                 }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-            }
+            // No pane title: the sidebar already labels this as Settings.
+            // "Licenses" still pushes with its own title.
         }
     }
 
@@ -86,7 +78,7 @@ struct KnownHostsView: View {
                     description: Text("Server keys are recorded here when you trust them on first connect."))
             }
         }
-        .navigationTitle("Known Hosts")
+        // No pane title: named by the sidebar category.
         .onAppear(perform: reload)
     }
 

@@ -344,6 +344,11 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
   Stepperとターミナル画面が同じ`terminalFontSize`を見るだけでライブ反映になる
 - **`.tint()`** — アクセントカラーの一括適用。ルートViewに付けると配下の
   ボタン・リンク・トグル等が全部その色になる(SanzuTermは深紅)
+- **`List`+`NavigationLink`の`Label`アイコン色の落とし穴**:`Label(_:systemImage:)`の
+  アイコンは行のtintを継承する。プッシュ→ポップで戻ると行が一瞬選択状態を保持し、
+  アイコンがシステム既定アクセント(青)で塗り直される(継承tintより選択強調が優先)。
+  対策はアイコンを`Label { Text(...) } icon: { Image(...).foregroundStyle(...) }`で
+  明示配色して遷移状態に依存させないこと(ホーム画面のSSHセクションで対応)
 - **`Stepper` / `LabeledContent`** — 設定画面の定番部品。`LabeledContent`は
   「ラベル+値」の右寄せ行(バージョン表示など)を1行で書ける
 

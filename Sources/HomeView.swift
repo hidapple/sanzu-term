@@ -43,12 +43,12 @@ struct HomeView: View {
                     NavigationLink {
                         KeysListView()
                     } label: {
-                        Label("SSH Keys", systemImage: "key.fill")
+                        sshRowLabel("SSH Keys", systemImage: "key.fill")
                     }
                     NavigationLink {
                         KnownHostsView()
                     } label: {
-                        Label("Known Hosts", systemImage: "checkmark.shield.fill")
+                        sshRowLabel("Known Hosts", systemImage: "checkmark.shield.fill")
                     }
                 }
             }
@@ -148,6 +148,20 @@ struct HomeView: View {
         }
         .onChange(of: session.wantsNewConnectionSheet) { _, _ in
             consumeNewConnectionRequest()
+        }
+    }
+
+    /// A NavigationLink label with an explicitly-colored icon. A plain
+    /// `Label(_:systemImage:)` lets the icon inherit the row tint, and after
+    /// pushing then popping the destination the row keeps a highlighted
+    /// state that repaints the icon in the system accent (blue). Pinning
+    /// the foreground style makes the icon immune to that transient state.
+    private func sshRowLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: systemImage)
+                .foregroundStyle(Color.sanzuAccent)
         }
     }
 

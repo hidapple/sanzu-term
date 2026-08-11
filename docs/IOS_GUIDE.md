@@ -330,6 +330,13 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
 - **`confirmationDialog`** — 破壊的操作の前の確認。iPhoneでは下からのアクション
   シート、iPadでは**呼び出し元ビューからのポップオーバー**として出る(だから
   ボタン自身にモディファイアを付けてアンカーを教える)。切断ボタンで使用
+- **`@AppStorage`** — UserDefaults(アプリの軽量な設定ストア)に直結した
+  プロパティラッパー。**同じキーを読む全Viewが自動同期**するので、設定画面の
+  Stepperとターミナル画面が同じ`terminalFontSize`を見るだけでライブ反映になる
+- **`.tint()`** — アクセントカラーの一括適用。ルートViewに付けると配下の
+  ボタン・リンク・トグル等が全部その色になる(SanzuTermは深紅)
+- **`Stepper` / `LabeledContent`** — 設定画面の定番部品。`LabeledContent`は
+  「ラベル+値」の右寄せ行(バージョン表示など)を1行で書ける
 
 ## 6. UIKitに降りる — UIViewRepresentable
 

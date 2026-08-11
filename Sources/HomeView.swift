@@ -8,7 +8,7 @@ struct HomeView: View {
 
     @State private var connections: [SavedConnection] = []
     @State private var editingConnection: SavedConnection?
-    @State private var showKeys = false
+    @State private var showSettings = false
 
     private let store = ConnectionStore()
     private let keyStore = KeyStore()
@@ -16,20 +16,39 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(connections) { connection in
-                    Button {
-                        connect(connection)
+                if !connections.isEmpty {
+                    Section("Connections") {
+                        ForEach(connections) { connection in
+                            Button {
+                                connect(connection)
+                            } label: {
+                                row(connection)
+                            }
+                            .foregroundStyle(.primary)
+                            .disabled(session.state == .connecting)
+                            .swipeActions {
+                                Button("Delete", role: .destructive) { delete(connection) }
+                            }
+                            .contextMenu {
+                                Button("Edit") { editingConnection = connection }
+                                Button("Delete", role: .destructive) { delete(connection) }
+                            }
+                        }
+                    }
+                }
+                // Few enough top-level features that SSH resources earn
+                // home-screen rows instead of hiding behind settings
+                // (user feedback 2026-08-11).
+                Section("SSH") {
+                    NavigationLink {
+                        KeysListView()
                     } label: {
-                        row(connection)
+                        Label("SSH Keys", systemImage: "key.fill")
                     }
-                    .foregroundStyle(.primary)
-                    .disabled(session.state == .connecting)
-                    .swipeActions {
-                        Button("Delete", role: .destructive) { delete(connection) }
-                    }
-                    .contextMenu {
-                        Button("Edit") { editingConnection = connection }
-                        Button("Delete", role: .destructive) { delete(connection) }
+                    NavigationLink {
+                        KnownHostsView()
+                    } label: {
+                        Label("Known Hosts", systemImage: "checkmark.shield.fill")
                     }
                 }
             }
@@ -46,16 +65,24 @@ struct HomeView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
+            .listStyle(.insetGrouped)
+            // Full-bleed rows sprawl on a 13-inch iPad; cap the content
+            // width like iPad settings-style apps do.
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("SanzuTerm")
+            // Inline: the title lives in the bar with the toolbar buttons
+            // instead of scrolling with content (user preference over the
+            // default large-title collapse).
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .secondaryAction) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        showKeys = true
+                        showSettings = true
                     } label: {
-                        Label("SSH Keys", systemImage: "key")
+                        Image(systemName: "gearshape")
                     }
-                }
-                ToolbarItem(placement: .primaryAction) {
                     Button {
                         editingConnection = SavedConnection(host: "", username: "")
                     } label: {
@@ -70,8 +97,8 @@ struct HomeView: View {
                 isNew: !connections.contains { $0.id == connection.id },
                 onConnect: { saved in connect(saved) })
         }
-        .sheet(isPresented: $showKeys) {
-            KeysView(selectedKeyID: nil)
+        .sheet(isPresented: $showSettings, onDismiss: reload) {
+            SettingsView()
         }
         .alert(
             session.hostKeyPrompt?.storedFingerprint == nil
@@ -121,11 +148,28 @@ struct HomeView: View {
     }
 
     private func row(_ connection: SavedConnection) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(connection.displayName)
-            Text(rowSubtitle(connection))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(Color.sanzuAccent.gradient, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(connection.displayName)
+                    .font(.body)
+                Text(rowSubtitle(connection))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            // Auth badge: key vs password at a glance.
+            Image(systemName: {
+                if case .key = connection.auth { return "key.fill" }
+                return "lock.fill"
+            }())
+            .font(.footnote)
+            .foregroundStyle(.tertiary)
         }
     }
 

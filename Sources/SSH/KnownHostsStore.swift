@@ -69,6 +69,38 @@ struct KnownHostsStore {
         load()[hostKey(host, port)]
     }
 
+    /// A trusted host as shown in the management UI.
+    struct KnownHost: Identifiable {
+        var host: String
+        var port: Int
+        var entry: Entry
+
+        var id: String { "\(host):\(port)" }
+        var fingerprint: String { KnownHostsStore.fingerprint(of: entry) }
+    }
+
+    /// All recorded hosts (for the settings management screen).
+    func listAll() -> [KnownHost] {
+        load().compactMap { key, entry in
+            // Keys are "host:port"; split on the LAST colon so IPv6-ish
+            // hosts containing colons survive.
+            guard let separator = key.lastIndex(of: ":"),
+                  let port = Int(key[key.index(after: separator)...])
+            else { return nil }
+            return KnownHost(host: String(key[..<separator]), port: port, entry: entry)
+        }
+        .sorted { $0.id < $1.id }
+    }
+
+    /// Forget a host's key — the ssh-keygen -R equivalent. The next
+    /// connection to it prompts as first-time again.
+    func remove(host: String, port: Int) {
+        var entries = load()
+        entries.removeValue(forKey: hostKey(host, port))
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
     func store(_ candidate: HostKeyCandidate, host: String, port: Int) {
         var entries = load()
         entries[hostKey(host, port)] = Entry(

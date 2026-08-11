@@ -6,12 +6,15 @@ struct ContentView: View {
     @State private var session = TerminalSessionModel()
 
     var body: some View {
-        switch session.state {
-        case .connected:
-            TerminalScreen(session: session)
-        default:
-            HomeView(session: session)
+        Group {
+            switch session.state {
+            case .connected:
+                TerminalScreen(session: session)
+            default:
+                HomeView(session: session)
+            }
         }
+        .tint(.sanzuAccent)
     }
 }
 
@@ -19,6 +22,7 @@ private struct TerminalScreen: View {
     var session: TerminalSessionModel
 
     @State private var showDisconnectConfirm = false
+    @AppStorage("terminalFontSize") private var fontSize = 14.0
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -30,6 +34,7 @@ private struct TerminalScreen: View {
             // viewport (scrollback comes later).
             TerminalGridView(
                 snapshot: session.snapshot,
+                fontSize: fontSize,
                 onInput: { session.send($0) },
                 onGridSizeChange: { cols, rows, cellPx in
                     session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)

@@ -270,6 +270,61 @@
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "切断" } }
       }
+    },
+    "Connections" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続先" } }
+      }
+    },
+    "SSH" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "SSH" } }
+      }
+    },
+    "Settings" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "設定" } }
+      }
+    },
+    "Known Hosts" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "既知のホスト" } }
+      }
+    },
+    "Font Size" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "フォントサイズ" } }
+      }
+    },
+    "%lld pt" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%lld pt" } }
+      }
+    },
+    "Version" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "バージョン" } }
+      }
+    },
+    "Licenses" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ライセンス" } }
+      }
+    },
+    "No Trusted Hosts" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "信頼済みのホストがありません" } }
+      }
+    },
+    "Server keys are recorded here when you trust them on first connect." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "初回接続時に信頼したサーバー鍵がここに記録されます。" } }
+      }
+    },
+    "SanzuTerm is built on these open-source projects." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "SanzuTermは以下のオープンソースプロジェクトの上に作られています。" } }
+      }
     }
   },
   "version" : "1.0"

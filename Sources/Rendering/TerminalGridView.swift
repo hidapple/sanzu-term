@@ -5,6 +5,7 @@ import CoreText
 /// SwiftUI wrapper for the cell grid renderer.
 struct TerminalGridView: UIViewRepresentable {
     var snapshot: TerminalSnapshot?
+    var fontSize: CGFloat = 14
     /// Called with bytes the user typed; nil disables input handling.
     var onInput: ((String) -> Void)?
     /// Reports how many cells fit whenever the layout size changes:
@@ -17,6 +18,7 @@ struct TerminalGridView: UIViewRepresentable {
 
     func updateUIView(_ view: TerminalGridUIView, context: Context) {
         view.snapshot = snapshot
+        view.fontSize = fontSize
         view.onInput = onInput
         view.onGridSizeChange = onGridSizeChange
     }
@@ -41,7 +43,21 @@ final class TerminalGridUIView: UIView {
     var onInput: ((String) -> Void)?
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
 
-    private let metrics = FontMetrics(size: 14)
+    /// Changing the size rebuilds the cell metrics and re-reports the
+    /// grid, so a mid-session font change reflows the terminal locally
+    /// and propagates the new cols x rows to the remote (SIGWINCH) —
+    /// the same machinery as a window resize.
+    var fontSize: CGFloat = 14 {
+        didSet {
+            guard fontSize != oldValue else { return }
+            metrics = FontMetrics(size: fontSize)
+            lastReportedGrid = (0, 0)
+            setNeedsLayout()
+            setNeedsDisplay()
+        }
+    }
+
+    private var metrics = FontMetrics(size: 14)
     private var lastReportedGrid: (cols: Int, rows: Int) = (0, 0)
 
     override func layoutSubviews() {

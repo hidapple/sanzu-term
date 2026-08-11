@@ -74,6 +74,8 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
 | `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
 | `Sources/HomeView.swift` | ホーム画面(接続先一覧・タップで接続・編集シート)+TOFU/エラーアラート |
+| `Sources/SettingsView.swift` | 設定シート(SSH Keys / Known Hosts管理 / フォントサイズ / About) |
+| `Sources/Theme.swift` | アプリのアクセントカラー(深紅、2026-08-11のデザイン検討で決定) |
 | `Sources/ContentView.swift` | 接続フォーム → ターミナル画面の切り替え |
 | `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
 | `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
@@ -338,7 +340,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | スクロールバック | 未対応(viewportのみ描画) | render state はviewport専用なので、スクロール時は別APIで履歴を読む |
 | 描画性能 | CPU全面再描画 | 実用上問題が出たらMetal+グリフアトラス+dirty tracking差分描画へ。TerminalSnapshot境界の下だけ差し替え |
 | UI磨き込み | 実機で発見済みの課題あり | ①ターミナル文字がiPadのステータスバー(時刻等)と重なる(2026-08-09実機で確認。セーフエリア処理の見直し) ②キーボード表示時にカーソル行が画面上方の表示範囲外へ出る(同日実機で確認。リサイズ時のカーソル可視性アンカリング) ③接続中にキャンセルできない ④接続タイムアウトが長い/進捗が見えない ⑤ハードウェアキーボード接続時、キーバーだけが画面下に浮いてvim等のUIと重なる(キーバーをソフトキーボード表示時のみに限定するか、レイアウトに算入する)。⑥(セッションを閉じるUI)は右上の半透明バツボタン+確認ダイアログとして実装済み(2026-08-11)。残りは最終的なUI調整フェーズでまとめて対応 |
-| ホーム画面 | 接続先の保存・一覧・タップ接続・編集を実装(2026-08-11) | 設定画面、known_hosts管理UI、複数同時セッション(タブ/ウィンドウ)、接続先の並べ替え・検索 |
+| ホーム画面 | 接続先の保存・一覧・タップ接続・編集(2026-08-11)。コンパクトな行(深紅のアイコンタイル+認証バッジ)+コンテンツ最大幅680ptで中央寄せ。**SSH Keys / Known Hostsはホームのセクションとして直接表示**(要素数が少ないうちは隠さない方針・ユーザーフィードバック)。設定シート(⚙)はフォントサイズ=接続中ライブ反映とAboutのみ | 複数同時セッション(タブ/ウィンドウ)、接続先の並べ替え・検索、ライセンス全文の同梱(App Store提出前に必須) |
 | ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |
 | 認証方式 | パスワード / ed25519鍵(**鍵管理UI実装済み・実機検証済み 2026-08-10**: アプリ内で生成した鍵で鍵認証専用サーバーへのログイン成功。アプリ内生成が主経路・ペーストインポート併設・秘密鍵はKeychain保存でエクスポート不可・複数鍵の名前付き管理)。認証失敗はフェーズ付きエラーで即時報告 | パスフレーズ付き鍵のインポート、RSA/ECDSA、keyboard-interactive(NIOSSH未対応)、Secure Enclave(P-256のみのため要検討)、「この鍵をサーバーに登録」ヘルパー(ssh-copy-id相当) |
 

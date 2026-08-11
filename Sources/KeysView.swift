@@ -1,13 +1,32 @@
 import SwiftUI
 
-/// SSH key management: list, generate, paste-import, inspect, delete.
-/// Presented as a sheet from the connect form for now; designed to move
-/// into the future home/settings screens unchanged.
+/// Sheet wrapper for key management/selection (the connection editor's
+/// key picker). The settings screen pushes `KeysListView` directly.
 ///
 /// Selection: when `selectedKeyID` is provided, tapping a row selects the
 /// key for the connection and dismisses.
 struct KeysView: View {
     var selectedKeyID: Binding<UUID?>?
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            KeysListView(selectedKeyID: selectedKeyID)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+/// SSH key management list: generate, paste-import, inspect, delete.
+/// Chrome-less so it works both pushed (settings) and wrapped in a
+/// sheet (picker).
+struct KeysListView: View {
+    var selectedKeyID: Binding<UUID?>? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var keys: [SSHKeyInfo] = []
@@ -19,7 +38,6 @@ struct KeysView: View {
     private let store = KeyStore()
 
     var body: some View {
-        NavigationStack {
             List {
                 if keys.isEmpty {
                     Text("No keys yet. Generate one and add its public key to the server's authorized_keys.")
@@ -51,9 +69,6 @@ struct KeysView: View {
             }
             .navigationTitle("SSH Keys")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Generate New Key") {
@@ -83,7 +98,6 @@ struct KeysView: View {
                 KeyDetailView(key: key)
             }
             .onAppear(perform: reload)
-        }
     }
 
     private func keyRowContent(_ key: SSHKeyInfo) -> some View {

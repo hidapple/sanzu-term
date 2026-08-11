@@ -1,0 +1,120 @@
+import SwiftUI
+
+/// Settings sheet: SSH resources (keys, trusted hosts), terminal
+/// preferences, and about info. Sections push detail views inside the
+/// sheet's own navigation stack.
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("terminalFontSize") private var fontSize = 14.0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                // SSH keys and known hosts live on the home screen
+                // (user feedback 2026-08-11: few enough features to show
+                // them by default); settings keeps preferences and about.
+                Section("Terminal") {
+                    Stepper(value: $fontSize, in: 10...24, step: 1) {
+                        HStack {
+                            Label("Font Size", systemImage: "textformat.size")
+                            Spacer()
+                            Text("\(Int(fontSize)) pt")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+                Section("About") {
+                    LabeledContent("Version", value: Self.appVersion)
+                    NavigationLink("Licenses") {
+                        LicensesView()
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private static var appVersion: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        switch (version, build) {
+        case (let v?, let b?): return "\(v) (\(b))"
+        case (let v?, nil): return v
+        default: return "dev"
+        }
+    }
+}
+
+/// Trusted server keys recorded by TOFU, with removal — the app's
+/// ssh-keygen -R. Removing a host makes the next connection prompt as
+/// first-time again. Reached from the home screen's SSH section.
+struct KnownHostsView: View {
+    @State private var hosts: [KnownHostsStore.KnownHost] = []
+
+    private let store = KnownHostsStore()
+
+    var body: some View {
+        List {
+            ForEach(hosts) { host in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.id)
+                    Text("\(host.fingerprint) (\(host.entry.keyType))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .swipeActions {
+                    Button("Delete", role: .destructive) {
+                        store.remove(host: host.host, port: host.port)
+                        reload()
+                    }
+                }
+            }
+        }
+        .overlay {
+            if hosts.isEmpty {
+                ContentUnavailableView(
+                    "No Trusted Hosts",
+                    systemImage: "checkmark.shield",
+                    description: Text("Server keys are recorded here when you trust them on first connect."))
+            }
+        }
+        .navigationTitle("Known Hosts")
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        hosts = store.listAll()
+    }
+}
+
+/// Third-party acknowledgments. Full license texts should ship before
+/// App Store release; names and license kinds for now.
+private struct LicensesView: View {
+    private static let entries: [(name: String, license: String)] = [
+        ("libghostty-vt (Ghostty)", "MIT License"),
+        ("SwiftNIO SSH", "Apache License 2.0"),
+        ("SwiftNIO", "Apache License 2.0"),
+        ("Swift Crypto", "Apache License 2.0"),
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Self.entries, id: \.name) { entry in
+                    LabeledContent(entry.name, value: entry.license)
+                }
+            } footer: {
+                Text("SanzuTerm is built on these open-source projects.")
+            }
+        }
+        .navigationTitle("Licenses")
+    }
+}

@@ -327,6 +327,9 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
   ProgressViewをリストに重ねる等)。ZStackのモディファイア版
 - **ツールバーの`secondaryAction`** — 優先度の低いボタンはiPadでは「…」メニューに
   自動収納される(鍵管理ボタンがこれ)。画面幅に応じてOSが出し分ける
+- **`confirmationDialog`** — 破壊的操作の前の確認。iPhoneでは下からのアクション
+  シート、iPadでは**呼び出し元ビューからのポップオーバー**として出る(だから
+  ボタン自身にモディファイアを付けてアンカーを教える)。切断ボタンで使用
 
 ## 6. UIKitに降りる — UIViewRepresentable
 

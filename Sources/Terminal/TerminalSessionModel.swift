@@ -113,6 +113,7 @@ final class TerminalSessionModel {
 
     func connect(config: SSHConnectionConfig) {
         guard state != .connecting, state != .connected else { return }
+        expectingDisconnect = false
         guard let engine = TerminalEngine(
             cols: UInt16(Self.cols), rows: UInt16(Self.rows))
         else {
@@ -161,7 +162,14 @@ final class TerminalSessionModel {
         connection?.send(text)
     }
 
+    /// Set while the user has asked to disconnect: tearing down the
+    /// channels makes NIOSSH emit shutdown errors (e.g. tcpShutdown)
+    /// through the same close path as real failures, and those must not
+    /// surface as "connection failed" for a deliberate close.
+    @ObservationIgnored private var expectingDisconnect = false
+
     func disconnect() {
+        expectingDisconnect = true
         connection?.disconnect()
         connection = nil
         // State settles via didClose.
@@ -176,7 +184,10 @@ final class TerminalSessionModel {
     private func didClose(_ error: String?) {
         guard state == .connected || state == .connecting else { return }
         connection = nil
-        if let error {
+        if expectingDisconnect {
+            expectingDisconnect = false
+            state = .disconnected
+        } else if let error {
             state = .failed(error)
         } else {
             state = .disconnected

@@ -260,6 +260,16 @@
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "OK" } }
       }
+    },
+    "Disconnect from the server?" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "サーバーから切断しますか?" } }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "切断" } }
+      }
     }
   },
   "version" : "1.0"

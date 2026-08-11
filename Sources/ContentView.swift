@@ -18,8 +18,10 @@ struct ContentView: View {
 private struct TerminalScreen: View {
     var session: TerminalSessionModel
 
+    @State private var showDisconnectConfirm = false
+
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topTrailing) {
             Color(cgColor: (session.snapshot?.background ?? TermColor(r: 0, g: 0, b: 0)).cgColor())
                 .ignoresSafeArea()
             // The grid fills the safe area; layout changes (rotation,
@@ -32,6 +34,29 @@ private struct TerminalScreen: View {
                 onGridSizeChange: { cols, rows, cellPx in
                     session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
                 })
+            // Session close without typing exit (user request 2026-08-09).
+            // Translucent so the terminal content underneath stays legible;
+            // a confirmation guards against accidental taps.
+            Button {
+                showDisconnectConfirm = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(10)
+                    .background(.white.opacity(0.15), in: Circle())
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 12)
+            .confirmationDialog(
+                "Disconnect from the server?",
+                isPresented: $showDisconnectConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Disconnect", role: .destructive) {
+                    session.disconnect()
+                }
+            }
         }
     }
 }

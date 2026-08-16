@@ -7,8 +7,45 @@ struct TabStripView: View {
     @Bindable var manager: SessionManager
 
     @State private var pendingClose: TerminalSessionModel?
+    @State private var showSettings = false
 
     var body: some View {
+        HStack(spacing: 0) {
+            chipStrip
+            // Settings, reachable while a terminal is open (font size
+            // applies live to the session behind the sheet). Pinned
+            // outside the scroll area so it never scrolls away.
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+            .padding(.trailing, 4)
+        }
+        .frame(height: 42)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        // Hardware Cmd+T/Cmd+W; the buttons themselves are invisible
+        // chrome. Cmd+T opens the new-connection editor (a shortcut
+        // can't summon the + menu).
+        .background {
+            Button("") { requestClose(manager.activeTab) }
+                .keyboardShortcut("w", modifiers: .command)
+                .opacity(0)
+            Button("") { manager.tabForNewSession().wantsNewConnectionSheet = true }
+                .keyboardShortcut("t", modifiers: .command)
+                .opacity(0)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(isSheet: true)
+        }
+    }
+
+    private var chipStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(manager.chipTabs) { tab in
@@ -45,20 +82,6 @@ struct TabStripView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-        }
-        .frame(height: 42)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-        // Hardware Cmd+T/Cmd+W; the buttons themselves are invisible
-        // chrome. Cmd+T opens the new-connection editor (a shortcut
-        // can't summon the + menu).
-        .background {
-            Button("") { requestClose(manager.activeTab) }
-                .keyboardShortcut("w", modifiers: .command)
-                .opacity(0)
-            Button("") { manager.tabForNewSession().wantsNewConnectionSheet = true }
-                .keyboardShortcut("t", modifiers: .command)
-                .opacity(0)
         }
     }
 

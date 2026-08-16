@@ -1,10 +1,16 @@
 import SwiftUI
 
-/// Settings pane: terminal preferences and about info. Shown as a category
-/// in the home screen's sidebar (SSH keys and known hosts are their own
-/// sidebar categories). Wraps its own NavigationStack so "Licenses" pushes
-/// within the detail column.
+/// Settings pane: terminal preferences and about info. Two homes:
+/// - a category in the home screen's navigator (chromeless — the tab
+///   names it), and
+/// - a sheet from the terminal's tab strip ⚙ (`isSheet`), where it gets
+///   a title and a Close button, and font size changes apply live to the
+///   session visible behind the sheet.
+/// Wraps its own NavigationStack so "Licenses" pushes within the pane.
 struct SettingsView: View {
+    var isSheet = false
+
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("terminalFontSize") private var fontSize = 14.0
 
     var body: some View {
@@ -28,8 +34,17 @@ struct SettingsView: View {
                     }
                 }
             }
-            // No pane title: the sidebar already labels this as Settings.
-            // "Licenses" still pushes with its own title.
+            // Embedded in home: no pane title (the tab already labels it).
+            // As a sheet there is no such label, so add title + Close.
+            .navigationTitle(isSheet ? "Settings" : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isSheet {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+            }
         }
     }
 

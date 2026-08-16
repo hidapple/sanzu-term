@@ -76,10 +76,10 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
 | `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
 | `Sources/HomeView.swift` | ホーム画面(iOS18 sidebarAdaptable `TabView`=横タブ⇄縦サイドバー切替: Connections/SSH Keys/Known Hosts/Settings)+TOFU/エラーアラート・接続編集シート・dev自動接続 |
-| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / About / Licenses。サイドバーの1カテゴリ) |
+| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / About / Licenses)。ホームの1カテゴリ+ストリップ⚙からのシート(`isSheet`)の二形態 |
 | `Sources/Theme.swift` | アプリのアクセントカラー(深紅、2026-08-11のデザイン検討で決定) |
 | `Sources/SessionManager.swift` | ウィンドウ内のタブ管理(`[TerminalSessionModel]`+アクティブタブ) |
-| `Sources/TabStripView.swift` | タブストリップ(チップ・+・閉じる確認・Cmd+T/W) |
+| `Sources/TabStripView.swift` | タブストリップ(チップ・+・⚙=設定シート・閉じる確認・Cmd+T/W) |
 | `Sources/ContentView.swift` | ルート: タブストリップ+ページルーティング(接続開始〜接続中〜接続済=ターミナルページ / それ以外=ホーム)+セッション系アラート常設 |
 | `Sources/TerminalScreen.swift` | ターミナルページ(接続中=スピナー+接続先名+Cancel / 接続済=セルグリッド) |
 | `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
@@ -368,6 +368,9 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
   裏のタブのセッションも生き続ける(出力は受信し続け、切替時に最新が見える)。
   Cmd+T/Cmd+Wのハードウェアショートカット付き。
   以前のターミナル右上バツボタンはタブの×に統合して廃止。
+  **ストリップ右端に⚙(2026-08-16)**: ターミナルを開いたまま設定シートを出せる
+  (フォントサイズは背後のセッションにライブ反映。「設定はターミナル使用中にこそ
+  触りたい」というフィードバックから。スクロール領域の外なので常に見える)。
   **ストリップ帯そのものを出すかは `SessionManager.showsTabStrip`(=`chipTabs`が非空)で判定(2026-08-11)**:
   タブが1本だけの未接続ホームのときは素の＋しか出せず、サイドバー+ホームの＋と重複するため
   帯ごと非表示にする。接続を始めるとチップが出て自動で復帰する

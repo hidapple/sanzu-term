@@ -191,19 +191,55 @@ final class TerminalSessionModel: Identifiable {
                 self.engine = nil
             }
         }
+
+        // Watchdog (deadline for the whole attempt, TCP + handshake +
+        // auth): a server that accepts TCP but never completes the SSH
+        // exchange would otherwise leave the tab "Connecting…" forever.
+        // Counted in 1-second ticks; a tick is NOT consumed while the
+        // host-key prompt is on screen — the user reading a fingerprint
+        // must never be raced by a timer. Exits silently the moment the
+        // attempt resolves (any state change or a newer generation).
+        Task { [weak self] in
+            var remaining = Self.connectTimeoutSeconds
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, generation == self.connectGeneration,
+                      self.state == .connecting
+                else { return }
+                if self.hostKeyPrompt == nil { remaining -= 1 }
+            }
+            self?.timeOutConnect(generation: generation)
+        }
+    }
+
+    /// Seconds of active waiting (host-key prompt time excluded) before a
+    /// connection attempt is abandoned. Settings candidate if it ever
+    /// needs tuning.
+    private static let connectTimeoutSeconds = 20
+
+    private func timeOutConnect(generation: Int) {
+        guard generation == connectGeneration, state == .connecting else { return }
+        abortConnect()
+        state = .failed(String(localized: "The connection attempt timed out."))
     }
 
     /// Abort an in-flight connection attempt (the Cancel button on the
-    /// connecting page, or closing a connecting tab). Bumping the
-    /// generation makes every callback of the attempt stale; a pending
-    /// host-key prompt is answered "no" so a parked handshake unblocks
-    /// and fails quietly.
+    /// connecting page, or closing a connecting tab).
     func cancelConnect() {
         guard state == .connecting else { return }
+        abortConnect()
+        state = .disconnected
+    }
+
+    /// Invalidate the in-flight attempt: bumping the generation makes
+    /// every callback of the attempt stale; a pending host-key prompt is
+    /// answered "no" so a parked handshake unblocks and fails quietly.
+    /// Callers set the state that tells the story (cancel → disconnected,
+    /// timeout → failed).
+    private func abortConnect() {
         connectGeneration += 1
         respondToHostKeyPrompt(accept: false)
         engine = nil
-        state = .disconnected
     }
 
     func send(_ text: String) {

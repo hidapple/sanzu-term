@@ -90,6 +90,11 @@ final class SSHConnection: @unchecked Sendable {
             // reporting and close immediately.
             let firstError = NIOLockedValueBox<(any Error)?>(nil)
             let bootstrap = ClientBootstrap(group: group)
+                // Explicit TCP connect deadline (matches NIO's default,
+                // stated here so the policy is visible). The app layer
+                // adds an overall attempt deadline on top — see the
+                // watchdog in TerminalSessionModel.connect.
+                .connectTimeout(.seconds(10))
                 .channelOption(.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { channel in
                     channel.pipeline.addHandlers([

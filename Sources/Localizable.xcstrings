@@ -66,6 +66,11 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続中…" } }
       }
     },
+    "The connection attempt timed out." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続がタイムアウトしました。" } }
+      }
+    },
     "Connect" : {
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続" } }

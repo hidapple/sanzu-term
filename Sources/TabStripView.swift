@@ -60,20 +60,6 @@ struct TabStripView: View {
                 .keyboardShortcut("t", modifiers: .command)
                 .opacity(0)
         }
-        .confirmationDialog(
-            "Disconnect and close this tab?",
-            isPresented: Binding(
-                get: { pendingClose != nil },
-                set: { if !$0 { pendingClose = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingClose
-        ) { tab in
-            Button("Close Tab", role: .destructive) {
-                manager.close(tab)
-                pendingClose = nil
-            }
-        }
     }
 
     private func chip(for tab: TerminalSessionModel) -> some View {
@@ -96,6 +82,25 @@ struct TabStripView: View {
                     .padding(3)
             }
             .buttonStyle(.plain)
+            // The dialog is attached to the × button itself so the iPad
+            // popover anchors at the tapped spot (attached to the strip
+            // container, the anchor is ambiguous and the popover pops out
+            // of the screen center). Per-tab binding: only the chip whose
+            // close is pending presents it — Cmd+W anchors at the active
+            // tab's ×.
+            .confirmationDialog(
+                "Disconnect and close this tab?",
+                isPresented: Binding(
+                    get: { pendingClose?.id == tab.id },
+                    set: { if !$0 { pendingClose = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Close Tab", role: .destructive) {
+                    manager.close(tab)
+                    pendingClose = nil
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

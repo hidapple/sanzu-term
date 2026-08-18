@@ -146,11 +146,18 @@ final class TerminalEngine {
         feed(Array(text.utf8))
     }
 
+    /// Rows from the previous snapshot, reused for rows whose dirty flag
+    /// is clear. Rebuilding the full grid on every output chunk made a
+    /// single echoed keystroke cost ~7ms (simulator measurement, worse on
+    /// device) — with the cache, a keystroke rebuilds only the row(s) it
+    /// touched. Value-type rows make the reuse safe (no shared mutation).
+    private var cachedRows: [[TerminalSnapshot.Cell]] = []
+    private var cachedCols = 0
+
     /// Read the current screen into a snapshot and mark the render state clean.
     ///
-    /// V1 rebuilds the full grid every call; per-row dirty tracking is wired
-    /// through the API (rows are cleaned below) so an incremental Metal
-    /// renderer can adopt it later without engine changes.
+    /// Incremental: clean rows are served from `cachedRows`; only dirty
+    /// rows are read back from the C API (and then marked clean).
     func snapshot() -> TerminalSnapshot? {
         guard ghostty_render_state_update(renderState, terminal) == GHOSTTY_SUCCESS
         else { return nil }
@@ -177,11 +184,26 @@ final class TerminalEngine {
             renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIterator
         ) == GHOSTTY_SUCCESS else { return nil }
 
+        // Reuse is only sound while the grid shape is unchanged; any
+        // resize rebuilds everything (reflow moves content between rows).
+        let reusable = cachedCols == Int(cols) && cachedRows.count == Int(rows)
+
         var grid: [[TerminalSnapshot.Cell]] = []
         grid.reserveCapacity(Int(rows))
         var utf8Scratch = [UInt8](repeating: 0, count: 128)
+        var rowIndex = 0
 
         while ghostty_render_state_row_iterator_next(rowIterator) {
+            var dirty = true
+            ghostty_render_state_row_get(
+                rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &dirty)
+            if !dirty, reusable, rowIndex < cachedRows.count {
+                grid.append(cachedRows[rowIndex])
+                rowIndex += 1
+                continue
+            }
+            rowIndex += 1
+
             guard ghostty_render_state_row_get(
                 rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &rowCells
             ) == GHOSTTY_SUCCESS else { continue }
@@ -199,6 +221,8 @@ final class TerminalEngine {
                 rowIterator, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean)
         }
         snapshot.cells = grid
+        cachedRows = grid
+        cachedCols = Int(cols)
 
         var dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE
         ghostty_render_state_set(renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &dirty)

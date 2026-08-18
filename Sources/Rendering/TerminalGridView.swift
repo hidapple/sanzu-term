@@ -93,6 +93,13 @@ final class TerminalGridUIView: UIView {
     /// view sits; a floating/split keyboard (narrower than the view) is
     /// ignored — resizing the grid for a keyboard that covers a corner
     /// would be worse than letting it overlap.
+    ///
+    /// Applied immediately: debouncing/deferring was tried while chasing
+    /// an English-typing lag (suspecting QuickType-bar height flapping)
+    /// but Japanese input — whose candidate bar moves the most — was
+    /// never slow, disproving the theory, and the machinery changed
+    /// nothing on device. The residual sporadic lag tracks the network
+    /// path (e.g. Tailscale relay → direct upgrade), not this code.
     @objc private func keyboardWillChangeFrame(_ notification: Notification) {
         guard let window,
               let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]

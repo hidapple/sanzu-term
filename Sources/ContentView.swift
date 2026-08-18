@@ -9,6 +9,9 @@ import SwiftUI
 struct ContentView: View {
     @State private var manager = SessionManager()
 
+    /// Agent panel visibility, toggled from the tab strip and remembered.
+    @AppStorage("showsAgentPanel") private var showsAgentPanel = true
+
     var body: some View {
         VStack(spacing: 0) {
             // Hidden when the only tab is an idle home screen: the home
@@ -17,19 +20,29 @@ struct ContentView: View {
             if manager.showsTabStrip {
                 TabStripView(manager: manager)
             }
-            if let tab = manager.activeTab {
-                Group {
-                    switch tab.state {
-                    case .connected, .connecting:
-                        TerminalScreen(session: tab)
-                    default:
-                        HomeView(session: tab)
-                    }
+            HStack(spacing: 0) {
+                // Session/agent panel: rides alongside the content, only
+                // when there are sessions to monitor (same condition as
+                // the strip that hosts its toggle).
+                if showsAgentPanel && manager.showsTabStrip {
+                    AgentPanelView(manager: manager)
+                        .frame(width: 300)
+                    Divider()
                 }
-                // Re-create the content views when switching tabs so each
-                // tab gets fresh view state (grid views re-report their
-                // size for the newly shown session).
-                .id(tab.id)
+                if let tab = manager.activeTab {
+                    Group {
+                        switch tab.state {
+                        case .connected, .connecting:
+                            TerminalScreen(session: tab)
+                        default:
+                            HomeView(session: tab)
+                        }
+                    }
+                    // Re-create the content views when switching tabs so
+                    // each tab gets fresh view state (grid views re-report
+                    // their size for the newly shown session).
+                    .id(tab.id)
+                }
             }
         }
         .tint(.sanzuAccent)

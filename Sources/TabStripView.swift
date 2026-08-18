@@ -8,9 +8,21 @@ struct TabStripView: View {
 
     @State private var pendingClose: TerminalSessionModel?
     @State private var showSettings = false
+    @AppStorage("showsAgentPanel") private var showsAgentPanel = true
 
     var body: some View {
         HStack(spacing: 0) {
+            // Toggle for the session/agent panel on the left.
+            Button {
+                showsAgentPanel.toggle()
+            } label: {
+                Image(systemName: "sidebar.leading")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
+            .padding(.leading, 4)
             chipStrip
             // Settings, reachable while a terminal is open (font size
             // applies live to the session behind the sheet). Pinned
@@ -88,7 +100,13 @@ struct TabStripView: View {
     private func chip(for tab: TerminalSessionModel) -> some View {
         let isActive = manager.activeTabID == tab.id
         return HStack(spacing: 4) {
-            if tab.state == .connected {
+            // Red = rang the bell in the background (agent wants the
+            // user), green = connected and quiet.
+            if tab.needsAttention {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 6, height: 6)
+            } else if tab.state == .connected {
                 Circle()
                     .fill(.green)
                     .frame(width: 6, height: 6)

@@ -45,6 +45,50 @@ final class TerminalSessionModel: Identifiable {
     private(set) var snapshot: TerminalSnapshot?
     var hostKeyPrompt: HostKeyPrompt?
 
+    // MARK: Agent-awareness signals (tab badges / agent panel)
+
+    /// Terminal title set by the remote via OSC 0/2. Shells set it to
+    /// user@host; agents like Claude Code keep it updated with what they
+    /// are doing, so the agent panel shows it as a live status line.
+    private(set) var remoteTitle = ""
+
+    /// The bell rang (or a notification arrived) while this tab was in
+    /// the background — some process (typically an agent finishing or
+    /// asking for input) wants the user. Managed via
+    /// `flagAttention`/`clearAttention` (SessionManager decides when).
+    private(set) var needsAttention = false
+
+    /// Human-readable reason for the attention (an OSC 9 notification
+    /// body such as "Claude needs your permission…"); nil for a bare
+    /// bell. Shown by the agent panel while the attention stands.
+    private(set) var attentionMessage: String?
+
+    func flagAttention(message: String?) {
+        needsAttention = true
+        if let message {
+            attentionMessage = message
+        }
+    }
+
+    func clearAttention() {
+        needsAttention = false
+        attentionMessage = nil
+    }
+
+    /// Called on the main actor when the remote rings the bell (already
+    /// filtered to the current connection attempt). SessionManager
+    /// decides whether that means "needs attention".
+    @ObservationIgnored var onBellFired: (() -> Void)?
+
+    /// Same as `onBellFired`, for OSC 9/777 desktop notifications — the
+    /// message is the notification body.
+    @ObservationIgnored var onNotified: ((String) -> Void)?
+
+    /// Last time remote output arrived, written at most once per second
+    /// so observers are not invalidated on every chunk. "Recent output"
+    /// is the agent panel's running/quiet signal.
+    private(set) var lastOutputAt: Date?
+
     @ObservationIgnored private var engine: TerminalEngine?
     @ObservationIgnored private var connection: SSHConnection?
     @ObservationIgnored private let knownHosts = KnownHostsStore()
@@ -148,8 +192,30 @@ final class TerminalSessionModel: Identifiable {
         engine.onResponse = { [weak self] bytes in
             self?.connection?.send(bytes)
         }
+        // Bell/title fire synchronously inside feed (main actor via
+        // didReceive); generation-guarded like every attempt callback.
+        engine.onBell = { [weak self] in
+            guard let self, generation == self.connectGeneration else { return }
+            self.onBellFired?()
+        }
+        engine.onTitleChanged = { [weak self] title in
+            guard let self, generation == self.connectGeneration,
+                  // @Observable setters notify observers even for equal
+                  // values; shells may re-emit the same title on every
+                  // prompt repaint, so only a real change may write.
+                  title != self.remoteTitle
+            else { return }
+            self.remoteTitle = title
+        }
+        engine.onDesktopNotification = { [weak self] message in
+            guard let self, generation == self.connectGeneration else { return }
+            self.onNotified?(message)
+        }
         self.engine = engine
         snapshot = engine.snapshot()
+        remoteTitle = ""
+        clearAttention()
+        lastOutputAt = nil
         state = .connecting
 
         Task {
@@ -267,6 +333,12 @@ final class TerminalSessionModel: Identifiable {
 
     private func didReceive(_ bytes: [UInt8]) {
         guard let engine else { return }
+        // Throttled activity stamp: at most one write per second so the
+        // agent panel is not re-evaluated on every output chunk.
+        let now = Date()
+        if lastOutputAt.map({ now.timeIntervalSince($0) > 1 }) ?? true {
+            lastOutputAt = now
+        }
         engine.feed(bytes)
         snapshot = engine.snapshot()
     }

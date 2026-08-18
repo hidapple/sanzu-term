@@ -341,6 +341,13 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
   SanzuTermでは`ContentView`の`SessionAlerts`が例: ホスト鍵確認と接続失敗の
   2つの`.alert`を束ねてルートに常設している(アラートはページ(HomeView/TerminalScreen)
   ではなくセッションの関心事なので、ページ遷移をまたいで表示できる場所=ルートに置く)
+- **`TimelineView`(エージェントパネルの実行中判定)** — 「時間の経過で再描画したい」
+  ための専用View。`TimelineView(.periodic(from: .now, by: 1)) { context in ... }`で
+  中身が1秒ごとに再評価され、`context.date`で現在時刻をもらえる。
+  Timerを自前で持って`@State`を更新するより宣言的で、非表示中は自動で止まる。
+  パネルでは「最終出力から2.5秒以内なら実行中」の判定に使用
+- **`symbolEffect(.pulse)`** — SF Symbolsのアニメーション(iOS 17+)。
+  パネルの「出力流れ中」ドットの点滅に使用。`options: .repeating`で繰り返し
 - **`Menu`** — タップでドロップダウンを出すボタン(+ボタン→生成/インポートの選択)
 - **`swipeActions` / `contextMenu`** — リスト行のスワイプ操作と長押しメニュー
 - **`TextEditor`** — 複数行テキスト入力(鍵ペースト欄)。`TextField`の複数行版

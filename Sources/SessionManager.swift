@@ -8,7 +8,12 @@ import Observation
 @Observable
 final class SessionManager {
     private(set) var tabs: [TerminalSessionModel] = []
-    var activeTabID: UUID?
+    var activeTabID: UUID? {
+        didSet {
+            // Looking at a tab answers its attention request.
+            activeTab?.clearAttention()
+        }
+    }
 
     var activeTab: TerminalSessionModel? {
         tabs.first { $0.id == activeTabID }
@@ -40,6 +45,22 @@ final class SessionManager {
 
     func newTab() {
         let tab = TerminalSessionModel()
+        // A bell or desktop notification on a background tab means some
+        // process there (typically an agent finishing or asking for
+        // input) wants the user; the active tab is already on screen, so
+        // its signals are ignored.
+        tab.onBellFired = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            if self.activeTabID != tab.id {
+                tab.flagAttention(message: nil)
+            }
+        }
+        tab.onNotified = { [weak self, weak tab] message in
+            guard let self, let tab else { return }
+            if self.activeTabID != tab.id {
+                tab.flagAttention(message: message)
+            }
+        }
         tabs.append(tab)
         activeTabID = tab.id
     }

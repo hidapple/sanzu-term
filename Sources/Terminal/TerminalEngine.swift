@@ -18,6 +18,25 @@ final class TerminalEngine {
     /// (SSH channel) or shells hang waiting for answers.
     var onResponse: (([UInt8]) -> Void)?
 
+    /// BEL (0x07) received — parsed properly by libghostty, so a BEL that
+    /// merely terminates an OSC sequence does not fire this. Agents like
+    /// Claude Code ring the bell when they finish or need input, which is
+    /// what makes it a usable attention signal. Fires synchronously
+    /// during `feed`.
+    var onBell: (() -> Void)?
+
+    /// Terminal title changed via OSC 0/2. Shells set this to user@host,
+    /// and agents keep it updated with what they are working on, so it
+    /// doubles as a live status line. Fires synchronously during `feed`.
+    var onTitleChanged: ((String) -> Void)?
+
+    /// Desktop notification via OSC 9 / OSC 777, delivered as a single
+    /// message string (body, falling back to title). Agents can be
+    /// configured to send these with a human-readable reason ("needs your
+    /// permission…"), which beats a bare bell as an attention signal.
+    /// Fires synchronously during `feed`.
+    var onDesktopNotification: ((String) -> Void)?
+
     init?(cols: UInt16, rows: UInt16) {
         var terminal: GhosttyTerminal? = nil
         guard ghostty_terminal_new(nil, &terminal, cols, rows) == GHOSTTY_SUCCESS,
@@ -58,6 +77,49 @@ final class TerminalEngine {
         ghostty_terminal_set(
             terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
             unsafeBitCast(writePty, to: UnsafeRawPointer.self))
+
+        let bell: GhosttyTerminalBellFn = { _, userdata in
+            guard let userdata else { return }
+            let engine = Unmanaged<TerminalEngine>.fromOpaque(userdata).takeUnretainedValue()
+            engine.onBell?()
+        }
+        ghostty_terminal_set(
+            terminal, GHOSTTY_TERMINAL_OPT_BELL,
+            unsafeBitCast(bell, to: UnsafeRawPointer.self))
+
+        let titleChanged: GhosttyTerminalTitleChangedFn = { _, userdata in
+            guard let userdata else { return }
+            let engine = Unmanaged<TerminalEngine>.fromOpaque(userdata).takeUnretainedValue()
+            // Borrowed string, valid until the next vt_write — copy now.
+            var title = GhosttyString()
+            guard ghostty_terminal_get(
+                engine.terminal, GHOSTTY_TERMINAL_DATA_TITLE, &title
+            ) == GHOSTTY_SUCCESS, title.len > 0, let ptr = title.ptr else { return }
+            engine.onTitleChanged?(String(
+                decoding: UnsafeBufferPointer(start: ptr, count: title.len),
+                as: UTF8.self))
+        }
+        ghostty_terminal_set(
+            terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
+            unsafeBitCast(titleChanged, to: UnsafeRawPointer.self))
+
+        let notification: GhosttyTerminalDesktopNotificationFn = { _, userdata, notification in
+            guard let userdata, let notification else { return }
+            let engine = Unmanaged<TerminalEngine>.fromOpaque(userdata).takeUnretainedValue()
+            // Borrowed strings — copy before returning.
+            func copy(_ s: GhosttyString) -> String {
+                guard s.len > 0, let ptr = s.ptr else { return "" }
+                return String(
+                    decoding: UnsafeBufferPointer(start: ptr, count: s.len), as: UTF8.self)
+            }
+            let body = copy(notification.pointee.body)
+            let message = body.isEmpty ? copy(notification.pointee.title) : body
+            guard !message.isEmpty else { return }
+            engine.onDesktopNotification?(message)
+        }
+        ghostty_terminal_set(
+            terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+            unsafeBitCast(notification, to: UnsafeRawPointer.self))
     }
 
     deinit {

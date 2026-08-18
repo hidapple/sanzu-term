@@ -71,6 +71,31 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続がタイムアウトしました。" } }
       }
     },
+    "Sessions" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "セッション" } }
+      }
+    },
+    "No active sessions" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "アクティブなセッションはありません" } }
+      }
+    },
+    "Idle" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "待機中" } }
+      }
+    },
+    "Running" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行中" } }
+      }
+    },
+    "Attention" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "要対応" } }
+      }
+    },
     "Connect" : {
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続" } }

@@ -67,7 +67,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
 | `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印) |
-| `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム) |
+| `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム+execチャネル=単発コマンド実行) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
 | `Sources/SSH/KeyStore.swift` | SSH鍵のKeychainストア(生成・インポート・一覧・削除、公開鍵導出) |
@@ -80,7 +80,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Theme.swift` | アプリのアクセントカラー(深紅、2026-08-11のデザイン検討で決定) |
 | `Sources/SessionManager.swift` | ウィンドウ内のタブ管理(`[TerminalSessionModel]`+アクティブタブ) |
 | `Sources/TabStripView.swift` | タブストリップ(パネルトグル・チップ・+・⚙=設定シート・閉じる確認・Cmd+T/W) |
-| `Sources/AgentPanelView.swift` | 左側のセッション/エージェントパネル(状態アイコン+接続名+リモートタイトル、タップでタブ切替) |
+| `Sources/AgentPanelView.swift` | 左側のAgentパネル(1行=1 Agentプロセス。execチャネルでpsをポーリング検出、セッション見出し+ベル行、タップでタブ切替) |
 | `Sources/ContentView.swift` | ルート: タブストリップ+ページルーティング(接続開始〜接続中〜接続済=ターミナルページ / それ以外=ホーム)+セッション系アラート常設 |
 | `Sources/TerminalScreen.swift` | ターミナルページ(接続中=スピナー+接続先名+Cancel / 接続済=セルグリッド) |
 | `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
@@ -303,6 +303,13 @@ SSHは1本のTCP接続の上に複数の「チャネル」を多重化できる�
 (将来ポートフォワードやSFTPを足すときはチャネルを追加する)。
 シェルには session チャネルを1本使う。
 
+この多重化を実際に使っているのが **`exec(_:timeout:)`**(2026-08-18、Agent検出用):
+認証済みの同じ接続上に使い捨ての子チャネルをもう1本開き、シェル要求の代わりに
+**exec要求**(単発コマンド実行)を送って stdout を回収する
+(`ExecCollectorHandler` が channelInactive で一度だけ promise を解決。
+タイムアウトはチャネルを閉じて「そこまでの出力」で解決)。
+対話シェルには一切触れないので、ユーザーの画面を汚さずにサーバーへ問い合わせできる。
+
 ### 5.2 接続シーケンス(`SSHConnection.connect`)
 
 1. TCP接続 + `NIOSSHHandler` 装着(このとき認証デリゲートを渡す)
@@ -410,20 +417,49 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
   可視化する。信号は§3.3の2コールバック:
   (1) **裏タブでベル**→`needsAttention`(`SessionManager`のフックが判定、
   アクティブタブのベルは無視、タブを開くと解除)→**チップのドットが赤に**変わる。
-  (2) **左のセッションパネル `AgentPanelView`**(ストリップ左端のトグルで表示/非表示、
-  `@AppStorage`で記憶): 1行=1セッションで、状態アイコン+**ステータスピル**
-  (**Attention/要対応**=赤・ベルか通知が来た / **Running/実行中**=緑・出力流れ中 /
-  **Idle/待機中**=灰 / **Connecting**)+接続名+サブタイトル。サブタイトルの優先度は
-  **通知メッセージ**(OSC 9のbody。「permissionが必要」等の理由)→**リモートタイトル**
-  (エージェントの現在作業)→状態。タップでそのタブへ。
-  「完了」と「入力待ち」は端末信号では区別できない(どちらもベル/通知)ため
-  1つの「要対応」に束ね、区別は通知メッセージ本文に語らせる設計。
-  実行中判定は `lastOutputAt`(毎秒最大1回だけ書く=Observationの無駄な再評価防止)を
-  `TimelineView` の1秒tickで評価(実SSH出力で Idle→Running→Idle の遷移を検証済み)。
-  **性能対策(2026-08-18)**: パネルの時計は `.animation(minimumInterval:1, paused:)` で
-  全セッション静止(5秒無出力)時に停止(新規出力がObservation経由で再開させる)。
+  (2) **左のAgentパネル `AgentPanelView`**(ストリップ左端のトグルで表示/非表示、
+  さらに設定の「Agent Panel」トグルで機能ごとオプトアウト可。どちらも`@AppStorage`)。
+  **1行=1 Agentプロセス**(2026-08-18に「セッション一覧」から設計変更——セッション行は
+  タブと役割が被るため。ユーザー要望)。
+  検出は**プロセスポーリング+マルチプレクサ相乗り**——SSH画面ストリームからは
+  セッション内の個々のプロセスは見えない(herdr/cmuxはAgentを自分で起動する親だから
+  見える)ので、同じSSH接続上の**execチャネル**で発見コマンドを5秒おきに実行する
+  (パネル表示中のみ、SwiftUIの`.task`でライフサイクル管理)。発見コマンドは
+  3セクション構成(マーカー行区切り):
+  (a) `ps -A -o pid=,ppid=,etime=,args=`——既知のAgentコマンド名
+  (claude/codex/aider/goose/amp/gemini/opencode/cursor-agent。argsの先頭2トークンの
+  basename照合=`node …/claude`形式も拾う)を列挙。サーバー設定ゼロで
+  「起動ごとに行が増え、終了で消える」。
+  (b) `tmux list-panes -a`——pane_pid→pane_id 対応表。psで見つけたAgentの**祖先を
+  辿って所属ペインを特定**し、フォーカスターゲットにする。
+  (c) `herdr agent list`——**JSONの正規レジストリ**(2026-08-22発見: agent_status=
+  working/idle、cwd、pane_id付き)。herdr管理下のAgentはこちらを正とし
+  (ステータスバッジ+cwd表示)、ps側は祖先にherdrがいる行を捨てて重複排除。
+  **行タップ=3段ジャンプ**: ①アプリ側でそのセッションのタブへ ②サーバー側で
+  マルチプレクサをそのペインへ切替(tmux: select-pane/select-window+
+  先頭クライアントをswitch-client / herdr: `herdr agent focus <pane>`)
+  ③タブが**未アタッチ**(=プライマリ画面で素のプロンプト)なら、シェルに
+  アタッチコマンドを代行入力(Ctrl-U+`herdr`/`tmux attach -t <pane>`+CR)。
+  未アタッチ判定は `GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN`(オルタネート画面か)で行う:
+  アタッチ済み(tmux/herdrはオルタネート画面)なら②だけで画面が切り替わるし、
+  vim等の全画面アプリ実行中なら**注入するとAgentのプロンプトに文字が流れる事故**に
+  なるため絶対に打たない(プライマリ画面のときだけ注入)。
+  オルタネート画面判定はシミュレータでエスケープシーケンス(ESC[?1049h/l)を
+  流して追従を実証済み(2026-08-22)。
+  ベル/OSC 9通知は**Agent個別に帰属できない**ため、セッション見出し配下の
+  赤ベル行(通知メッセージ付き)として表示。
+  検証済み(2026-08-22、開発Mac相手): herdr管理下の実Claude Code 3本
+  (Idle/Idle/Running+cwd)とtmuxペイン内プロセスの同時検出、
+  tmuxフォーカス(ssh exec経由でウィンドウ切替を確認)、herdrフォーカス(exit 0)。
+  **実装の罠2つ**(踏んだ): ①発見コマンド自身のプロセス行がpsに写り込み、args内の
+  マーカー文字列に`contains`が反応して以降のps行を捨てていた→マーカー判定は
+  **行全体の完全一致**にする ②execチャネルのコマンドは**ユーザーのログインシェル**
+  (fish等)で実行されるため、`c=$(…)`等のPOSIX構文がfishでは構文エラーになり
+  行全体が死ぬ→**`sh -c '…'`で明示的にPOSIXシェルを挟む**。
   `remoteTitle` は値が変わったときだけ書く(シェルがプロンプト再描画のたびに
   同一タイトルを再送してもObservation発火させない)。
+  将来拡張: 方式B(Claude Code hooksから専用OSCを吐かせてAgent個別の
+  入力待ち/完了を精密に取る。サーバー側設定が必要)はA土台に上乗せ可能。
   **iOS制約**: アプリがバックグラウンドに回るとSSHは維持できないため、これは
   「アプリを開いている間(Split View併用含む)に見逃さない」ための機能。
   完全な放置監視はサーバー側tmux併用が前提。

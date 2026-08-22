@@ -11,6 +11,8 @@ struct ContentView: View {
 
     /// Agent panel visibility, toggled from the tab strip and remembered.
     @AppStorage("showsAgentPanel") private var showsAgentPanel = true
+    /// Master switch from Settings (opt-out): off = no panel, no polling.
+    @AppStorage("agentPanelEnabled") private var agentPanelEnabled = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,7 +26,7 @@ struct ContentView: View {
                 // Session/agent panel: rides alongside the content, only
                 // when there are sessions to monitor (same condition as
                 // the strip that hosts its toggle).
-                if showsAgentPanel && manager.showsTabStrip {
+                if agentPanelEnabled && showsAgentPanel && manager.showsTabStrip {
                     AgentPanelView(manager: manager)
                         .frame(width: 300)
                     Divider()

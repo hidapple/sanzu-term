@@ -1,6 +1,31 @@
 import Foundation
 import Observation
 
+/// An AI agent discovered on a session's server. Two sources, richest wins:
+/// - **herdr registry** (`herdr agent list`, JSON): per-agent status
+///   (working/idle), working directory, and a focusable pane id.
+/// - **`ps` scan**: any other agent process; if its ancestry leads into a
+///   tmux pane, the pane becomes the focus target.
+struct RemoteAgent: Identifiable, Equatable {
+    /// How to bring this agent on screen server-side when tapped (the
+    /// multiplexer switches to its pane; the app switches to the tab).
+    enum Focus: Equatable {
+        case tmux(pane: String)
+        case herdr(pane: String)
+    }
+
+    var id: String
+    /// Agent command, e.g. "claude".
+    var command: String
+    /// Secondary line: herdr working directory, or `ps` arguments.
+    var detail: String
+    /// `ps` etime ("01:23", "3-01:00:00"); nil for herdr rows.
+    var elapsed: String?
+    /// herdr agent_status ("working"/"idle"); nil for ps rows.
+    var status: String?
+    var focus: Focus?
+}
+
 /// Glue between one SSH connection and one terminal engine: remote output
 /// feeds the engine and refreshes the snapshot; user input goes out over
 /// SSH. Lives on the main actor — SSH callbacks hop here via Task.
@@ -84,10 +109,209 @@ final class TerminalSessionModel: Identifiable {
     /// message is the notification body.
     @ObservationIgnored var onNotified: ((String) -> Void)?
 
-    /// Last time remote output arrived, written at most once per second
-    /// so observers are not invalidated on every chunk. "Recent output"
-    /// is the agent panel's running/quiet signal.
-    private(set) var lastOutputAt: Date?
+    /// AI agent processes discovered on the server (option A of the agent
+    /// panel design: `ps` polled over an exec channel of this connection —
+    /// zero server setup; one row per launched agent, wherever it runs,
+    /// tmux panes included). Refreshed by `pollAgents()` while the panel
+    /// is visible.
+    private(set) var agents: [RemoteAgent] = []
+
+    /// Command basenames recognized as AI agents. Matched against the
+    /// first two tokens of `ps` args so interpreter launches
+    /// ("node …/claude") are caught too. Settings candidate if users
+    /// need custom entries.
+    private static let agentCommands: Set<String> = [
+        "claude", "codex", "aider", "goose", "amp", "gemini",
+        "opencode", "cursor-agent",
+    ]
+
+    /// One discovery round-trip: process table, tmux pane pids, and
+    /// herdr's agent registry, separated by marker lines. Failures
+    /// (disconnect, timeout) leave the previous list unchanged — stale is
+    /// better than flickering.
+    /// Wrapped in `sh -c`: exec-channel commands run through the user's
+    /// LOGIN shell (fish, csh, …), and POSIX-isms like `c=$(…)` are fish
+    /// syntax errors that abort the whole line (found the hard way).
+    private static let discoveryCommand = """
+        sh -c 'ps -A -o pid=,ppid=,etime=,args=; \
+        echo __SANZU_TMUX__; \
+        tmux list-panes -a -F "#{pane_pid} #{pane_id}" 2>/dev/null; \
+        echo __SANZU_HERDR__; \
+        herdr agent list 2>/dev/null; true'
+        """
+
+    func pollAgents() async {
+        guard state == .connected, let connection else { return }
+        guard let output = try? await connection.exec(Self.discoveryCommand)
+        else { return }
+        let found = Self.parseAgents(from: output)
+        if found != agents {
+            agents = found
+        }
+    }
+
+    /// Focus the agent: point its multiplexer at its pane server-side,
+    /// and if this tab is showing a plain shell prompt, type the attach
+    /// command for the user so the tap actually lands on the agent.
+    func focusAgent(_ agent: RemoteAgent) {
+        guard let focus = agent.focus, let connection else { return }
+        let focusCommand: String
+        let attachCommand: String
+        switch focus {
+        case .tmux(let pane):
+            // Select pane and window, then point the first attached
+            // client at that session (a detached session still gets its
+            // current window updated for the next attach). sh -c for the
+            // same login-shell reason as discoveryCommand.
+            focusCommand = """
+                sh -c 'tmux select-pane -t "\(pane)" 2>/dev/null; \
+                tmux select-window -t "\(pane)" 2>/dev/null; \
+                c=$(tmux list-clients -F "#{client_tty}" 2>/dev/null | head -n1); \
+                [ -n "$c" ] && tmux switch-client -c "$c" -t "\(pane)"; true'
+                """
+            // A pane target resolves to its session.
+            attachCommand = "tmux attach -t '\(pane)'"
+        case .herdr(let pane):
+            focusCommand = "sh -c 'herdr agent focus \"\(pane)\" >/dev/null 2>&1; true'"
+            attachCommand = "herdr"
+        }
+        Task {
+            _ = try? await connection.exec(focusCommand)
+            // Primary screen = a plain prompt: not attached, so type the
+            // attach command (Ctrl-U first clears a half-typed line).
+            // Alternate screen = attached (focus above already switched
+            // the view) or some full-screen app — typing there could land
+            // in the agent's own prompt, so never inject.
+            if self.engine?.isAlternateScreenActive == false {
+                self.send("\u{15}\(attachCommand)\r")
+            }
+        }
+    }
+
+    static func parseAgents(from output: String) -> [RemoteAgent] {
+        // Split the three marker-delimited sections.
+        var psLines: [Substring] = []
+        var tmuxLines: [Substring] = []
+        var herdrLines: [Substring] = []
+        var section = 0
+        for line in output.split(separator: "\n") {
+            // Markers must match the WHOLE line: the discovery command's
+            // own process appears in the ps table with the marker text
+            // embedded in its args, and a substring match would flip
+            // sections early and drop every later ps row (found the hard
+            // way — tmux pane processes sort late in BSD ps's tty order).
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "__SANZU_TMUX__" { section = 1; continue }
+            if trimmed == "__SANZU_HERDR__" { section = 2; continue }
+            switch section {
+            case 0: psLines.append(line)
+            case 1: tmuxLines.append(line)
+            default: herdrLines.append(line)
+            }
+        }
+
+        // Process table: parents and names for ancestry walks.
+        struct Process {
+            var ppid: Int
+            var name: String
+            var etime: String
+            var args: [String]
+        }
+        var processes: [Int: Process] = [:]
+        for line in psLines {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 4, let pid = Int(fields[0]), let ppid = Int(fields[1])
+            else { continue }
+            let args = fields[3...].map(String.init)
+            let name = args.first.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? ""
+            processes[pid] = Process(
+                ppid: ppid, name: name, etime: String(fields[2]), args: args)
+        }
+
+        // tmux pane pids → pane ids.
+        var paneByPid: [Int: String] = [:]
+        for line in tmuxLines {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 2, let pid = Int(fields[0]) else { continue }
+            paneByPid[pid] = String(fields[1])
+        }
+
+        // herdr registry (JSON). Richest source: status + cwd + pane.
+        struct HerdrList: Decodable {
+            struct Result: Decodable { var agents: [Agent] }
+            struct Agent: Decodable {
+                var agent: String
+                var agentStatus: String?
+                var cwd: String?
+                var paneID: String?
+                enum CodingKeys: String, CodingKey {
+                    case agent, cwd
+                    case agentStatus = "agent_status"
+                    case paneID = "pane_id"
+                }
+            }
+            var result: Result
+        }
+        var herdrAgents: [HerdrList.Agent] = []
+        if let jsonStart = herdrLines.first(where: { $0.hasPrefix("{") }),
+           let data = String(jsonStart).data(using: .utf8),
+           let list = try? JSONDecoder().decode(HerdrList.self, from: data) {
+            herdrAgents = list.result.agents
+        }
+
+        var rows: [RemoteAgent] = herdrAgents.compactMap { agent in
+            guard let pane = agent.paneID else { return nil }
+            let cwd = agent.cwd.map { path in
+                path.split(separator: "/").suffix(2).joined(separator: "/")
+            } ?? ""
+            return RemoteAgent(
+                id: "herdr:\(pane)",
+                command: agent.agent,
+                detail: cwd,
+                elapsed: nil,
+                status: agent.agentStatus,
+                focus: .herdr(pane: pane))
+        }
+
+        // ps scan: match the first two arg tokens' basenames so
+        // interpreter launches ("node …/claude") are caught too. Walk the
+        // ancestry to find a tmux pane, and to drop processes that live
+        // under herdr when its registry already reported them.
+        for (pid, process) in processes.sorted(by: { $0.key < $1.key }) {
+            let names = process.args.prefix(2).map {
+                $0.split(separator: "/").last.map(String.init) ?? $0
+            }
+            guard let command = names.first(where: { agentCommands.contains($0) })
+            else { continue }
+
+            var tmuxPane: String?
+            var underHerdr = false
+            var cursor = pid
+            for _ in 0..<25 {
+                if let pane = paneByPid[cursor] {
+                    tmuxPane = pane
+                    break
+                }
+                guard let parent = processes[cursor]?.ppid, parent > 0, parent != cursor
+                else { break }
+                if processes[parent]?.name == "herdr" {
+                    underHerdr = true
+                    break
+                }
+                cursor = parent
+            }
+            if underHerdr && !herdrAgents.isEmpty { continue }
+
+            rows.append(RemoteAgent(
+                id: "pid:\(pid)",
+                command: command,
+                detail: process.args.dropFirst().joined(separator: " "),
+                elapsed: process.etime,
+                status: nil,
+                focus: tmuxPane.map { RemoteAgent.Focus.tmux(pane: $0) }))
+        }
+        return rows
+    }
 
     @ObservationIgnored private var engine: TerminalEngine?
     @ObservationIgnored private var connection: SSHConnection?
@@ -215,7 +439,7 @@ final class TerminalSessionModel: Identifiable {
         snapshot = engine.snapshot()
         remoteTitle = ""
         clearAttention()
-        lastOutputAt = nil
+        agents = []
         state = .connecting
 
         Task {
@@ -333,12 +557,6 @@ final class TerminalSessionModel: Identifiable {
 
     private func didReceive(_ bytes: [UInt8]) {
         guard let engine else { return }
-        // Throttled activity stamp: at most one write per second so the
-        // agent panel is not re-evaluated on every output chunk.
-        let now = Date()
-        if lastOutputAt.map({ now.timeIntervalSince($0) > 1 }) ?? true {
-            lastOutputAt = now
-        }
         engine.feed(bytes)
         snapshot = engine.snapshot()
     }

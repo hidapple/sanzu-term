@@ -12,6 +12,7 @@ struct SettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("terminalFontSize") private var fontSize = 14.0
+    @AppStorage("agentPanelEnabled") private var agentPanelEnabled = true
 
     var body: some View {
         NavigationStack {
@@ -25,6 +26,11 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
+                    }
+                    // Opt-out for the whole agent feature: hides the panel
+                    // and its strip toggle, and stops the ps polling.
+                    Toggle(isOn: $agentPanelEnabled) {
+                        Label("Agent Panel", systemImage: "sparkles")
                     }
                 }
                 Section("About") {

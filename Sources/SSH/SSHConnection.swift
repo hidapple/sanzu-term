@@ -59,10 +59,12 @@ struct SSHConnectError: Error, CustomStringConvertible {
 /// any thread.
 final class SSHConnection: @unchecked Sendable {
     private let group: MultiThreadedEventLoopGroup
+    private let transport: Channel // TCP+SSH transport (child channels hang off it)
     private let channel: Channel // child session channel carrying shell IO
 
-    private init(group: MultiThreadedEventLoopGroup, channel: Channel) {
+    private init(group: MultiThreadedEventLoopGroup, transport: Channel, channel: Channel) {
         self.group = group
+        self.transport = transport
         self.channel = channel
     }
 
@@ -135,7 +137,7 @@ final class SSHConnection: @unchecked Sendable {
             // closure; the child channel usually closes first and wins.
             transport.closeFuture.whenComplete { _ in onClose(nil) }
 
-            return SSHConnection(group: group, channel: child)
+            return SSHConnection(group: group, transport: transport, channel: child)
         } catch {
             try? await group.shutdownGracefully()
             throw error
@@ -203,6 +205,83 @@ final class SSHConnection: @unchecked Sendable {
             channel.close(promise: nil)
         }
         Task.detached { try? await group.shutdownGracefully() }
+    }
+
+    /// Run a command on the server over a fresh exec child channel of the
+    /// SAME authenticated connection (no new TCP/auth) and return its
+    /// stdout. Used by agent discovery (`ps` polling); the interactive
+    /// shell channel is untouched. The timeout closes the child channel,
+    /// resolving with whatever arrived.
+    func exec(_ command: String, timeout: TimeAmount = .seconds(10)) async throws -> String {
+        let handler = try await transport.pipeline
+            .handler(type: NIOSSHHandler.self).get()
+        let promise = transport.eventLoop.makePromise(of: String.self)
+        let childPromise = transport.eventLoop.makePromise(of: Channel.self)
+        transport.eventLoop.execute {
+            handler.createChannel(childPromise) { child, _ in
+                child.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                    .flatMap {
+                        child.pipeline.addHandlers([
+                            ExecCollectorHandler(command: command, promise: promise)
+                        ])
+                    }
+            }
+        }
+        // Watchdog: a stuck command must not leak the child channel.
+        let watchdog = transport.eventLoop.scheduleTask(in: timeout) {
+            childPromise.futureResult.whenSuccess { $0.close(promise: nil) }
+        }
+        childPromise.futureResult.whenFailure { promise.fail($0) }
+        defer { watchdog.cancel() }
+        return try await promise.futureResult.get()
+    }
+}
+
+/// Exec child-channel handler: requests command execution on activation,
+/// accumulates stdout, and resolves the promise exactly once when the
+/// channel goes inactive (commands end with EOF + close).
+private final class ExecCollectorHandler: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+
+    private let command: String
+    private let promise: EventLoopPromise<String>
+    private var collected: [UInt8] = []
+    private var resolved = false
+
+    init(command: String, promise: EventLoopPromise<String>) {
+        self.command = command
+        self.promise = promise
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
+        context.triggerUserOutboundEvent(exec, promise: nil)
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let channelData = unwrapInboundIn(data)
+        guard channelData.type == .channel,
+              case .byteBuffer(var buffer) = channelData.data,
+              let bytes = buffer.readBytes(length: buffer.readableBytes)
+        else { return }
+        collected.append(contentsOf: bytes)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if !resolved {
+            resolved = true
+            promise.fail(error)
+        }
+        context.close(promise: nil)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if !resolved {
+            resolved = true
+            promise.succeed(String(decoding: collected, as: UTF8.self))
+        }
+        context.fireChannelInactive()
     }
 }
 

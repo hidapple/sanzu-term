@@ -71,14 +71,19 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続がタイムアウトしました。" } }
       }
     },
-    "Sessions" : {
+    "No agents running" : {
       "localizations" : {
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "セッション" } }
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行中のエージェントはありません" } }
       }
     },
-    "No active sessions" : {
+    "Agents launched on a connected server appear here." : {
       "localizations" : {
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "アクティブなセッションはありません" } }
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続中のサーバーで起動したエージェントがここに表示されます。" } }
+      }
+    },
+    "Running" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行中" } }
       }
     },
     "Idle" : {
@@ -86,9 +91,9 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "待機中" } }
       }
     },
-    "Running" : {
+    "Agent Panel" : {
       "localizations" : {
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行中" } }
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "エージェントパネル" } }
       }
     },
     "Attention" : {

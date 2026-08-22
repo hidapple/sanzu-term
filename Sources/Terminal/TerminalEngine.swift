@@ -129,6 +129,18 @@ final class TerminalEngine {
         ghostty_terminal_free(terminal)
     }
 
+    /// Whether the alternate screen is active — the mode full-screen
+    /// programs (tmux, herdr, vim, …) switch to. Used as the "is this tab
+    /// showing a plain shell prompt?" signal when deciding whether typing
+    /// an attach command into the session is safe.
+    var isAlternateScreenActive: Bool {
+        var screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY
+        guard ghostty_terminal_get(
+            terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen
+        ) == GHOSTTY_SUCCESS else { return false }
+        return screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+    }
+
     /// Resize the terminal grid. The primary screen reflows; libghostty
     /// also emits size reports to the shell where protocol requires.
     func resize(cols: UInt16, rows: UInt16, cellWidthPx: UInt32, cellHeightPx: UInt32) {

@@ -9,20 +9,24 @@ struct TabStripView: View {
     @State private var pendingClose: TerminalSessionModel?
     @State private var showSettings = false
     @AppStorage("showsAgentPanel") private var showsAgentPanel = true
+    @AppStorage("agentPanelEnabled") private var agentPanelEnabled = true
 
     var body: some View {
         HStack(spacing: 0) {
-            // Toggle for the session/agent panel on the left.
-            Button {
-                showsAgentPanel.toggle()
-            } label: {
-                Image(systemName: "sidebar.leading")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+            // Toggle for the agent panel on the left; absent entirely when
+            // the feature is switched off in Settings.
+            if agentPanelEnabled {
+                Button {
+                    showsAgentPanel.toggle()
+                } label: {
+                    Image(systemName: "sidebar.leading")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .padding(.leading, 4)
             }
-            .padding(.leading, 4)
             chipStrip
             // Settings, reachable while a terminal is open (font size
             // applies live to the session behind the sheet). Pinned

@@ -11,6 +11,9 @@ struct TerminalGridView: UIViewRepresentable {
     /// Reports how many cells fit whenever the layout size changes:
     /// (cols, rows, cell size in device pixels).
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
+    /// Offers a tap (position in device pixels) to the remote as a mouse
+    /// click; returns whether the remote consumed it (mouse reporting on).
+    var onMouseTap: ((_ pixelX: Float, _ pixelY: Float) -> Bool)?
 
     func makeUIView(context: Context) -> TerminalGridUIView {
         TerminalGridUIView()
@@ -21,6 +24,7 @@ struct TerminalGridView: UIViewRepresentable {
         view.fontSize = fontSize
         view.onInput = onInput
         view.onGridSizeChange = onGridSizeChange
+        view.onMouseTap = onMouseTap
     }
 }
 
@@ -44,6 +48,7 @@ final class TerminalGridUIView: UIView {
 
     var onInput: ((String) -> Void)?
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
+    var onMouseTap: ((Float, Float) -> Bool)?
 
     /// Changing the size rebuilds the cell metrics and re-reports the
     /// grid, so a mid-session font change reflows the terminal locally
@@ -123,7 +128,7 @@ final class TerminalGridUIView: UIView {
         super.init(frame: frame)
         isOpaque = true
         contentMode = .redraw
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap)))
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
         // Track actual keyboard visibility: the dismiss key hides the
         // keyboard without resigning first responder, so responder state
         // alone cannot tell us whether a tap should re-summon it.
@@ -274,20 +279,30 @@ final class TerminalGridUIView: UIView {
         }
     }
 
-    @objc private func didTap() {
+    @objc private func didTap(_ recognizer: UITapGestureRecognizer) {
+        // Offer the tap to the remote first: full-screen apps that enable
+        // mouse reporting (htop, herdr tabs, tmux `mouse on`, …) expect
+        // taps as clicks. Positions go out in device pixels to match the
+        // cell size reported through onGridSizeChange.
+        let location = recognizer.location(in: self)
+        let scale = window?.screen.scale ?? 2
+        let remoteConsumed = onMouseTap?(
+            Float(location.x * scale), Float(location.y * scale)) ?? false
+
         if !isFirstResponder {
             becomeFirstResponder()
-        } else if !keyboardVisible {
+        } else if !keyboardVisible, !remoteConsumed {
             // Dismissed via the keyboard's dismiss key: we are still first
             // responder, so a plain becomeFirstResponder() would no-op.
             // Cycle the responder status; the become must wait a runloop
-            // turn or it races the in-flight resign.
+            // turn or it races the in-flight resign. Skipped when the
+            // remote consumed the tap — clicking a UI element in a TUI is
+            // not a request for the keyboard.
             _ = resignFirstResponder()
             DispatchQueue.main.async { self.becomeFirstResponder() }
         }
         // else: keyboard already up — a tap should not bounce it. Dismissal
-        // is the keyboard's dismiss key; later, taps get real jobs
-        // (cursor positioning, selection).
+        // is the keyboard's dismiss key.
     }
 
     override var keyCommands: [UIKeyCommand]? {

@@ -536,6 +536,19 @@ final class TerminalSessionModel: Identifiable {
         connection?.send(text)
     }
 
+    /// Forward a tap to the remote as a mouse click (press+release) when
+    /// the app there has enabled mouse reporting (htop, herdr tabs, tmux
+    /// with `mouse on`, …). Position is in device pixels, matching the
+    /// cell size reported by `setGridSize`. Returns whether the remote
+    /// consumed it; false means "plain terminal, keep local tap behavior".
+    func sendMouseTap(pixelX: Float, pixelY: Float) -> Bool {
+        guard state == .connected, let engine, let connection,
+              let bytes = engine.encodeMouseClick(pixelX: pixelX, pixelY: pixelY)
+        else { return false }
+        connection.send(bytes)
+        return true
+    }
+
     /// Set while the user has asked to disconnect: tearing down the
     /// channels makes NIOSSH emit shutdown errors (e.g. tcpShutdown)
     /// through the same close path as real failures, and those must not

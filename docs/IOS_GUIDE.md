@@ -441,7 +441,7 @@ iOSでは、キーボードイベントは**first responder**という役を持�
 // TerminalGridView.swift
 override var canBecomeFirstResponder: Bool { onInput != nil }  // 役を引き受けられるか
 
-@objc private func didTap() {
+@objc private func didTap(_ recognizer: UITapGestureRecognizer) {
     becomeFirstResponder()   // タップされたら役を取りに行く → キーボードが出る
 }
 ```
@@ -457,12 +457,16 @@ first responderは解除しない**。そのため次のタップで `becomeFirs
 キーボードが一瞬沈んで戻る(実際に踏んだ)。
 
 正解は「responder状態」と「キーボードの実際の表示状態」を区別すること。
-表示状態は `UIResponder.keyboardDidShow/DidHideNotification` で追跡し、`didTap` は:
+表示状態は `UIResponder.keyboardDidShow/DidHideNotification` で追跡し、`didTap` は
+まずタップをリモートに**マウスクリック**として提供してから(ARCHITECTURE.md §3.6。
+リモートがマウストラッキング有効ならシーケンス送信して「消費」される):
 
 - first responderでない → `becomeFirstResponder()`(キーボードが出る)
 - first responderだがキーボード非表示(閉じるキーで隠された)→ resign→become で再表示
-  (becomeは次のランループへ。同一タイミングだと進行中のresignと競合して失敗する)
-- first responderでキーボード表示中 → 何もしない(将来ここがカーソル移動・選択になる)
+  (becomeは次のランループへ。同一タイミングだと進行中のresignと競合して失敗する)。
+  ただしリモートがタップを消費した場合はスキップ——TUIのタブを叩いたのは
+  キーボードを出せという意味ではない
+- first responderでキーボード表示中 → 何もしない
 
 ### キーボードのジオメトリ — SwiftUI自動回避の罠と手動管理
 
@@ -604,13 +608,16 @@ IME変換中は `super` に流して邪魔しない。
 ### UITapGestureRecognizer — タッチの解釈
 
 ```swift
-addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap)))
+addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
 ```
 
 生のタッチ座標から「タップ」「スワイプ」「ピンチ」等を判定するのが
 ジェスチャレコグナイザ。`target:` / `action:` / `#selector` はUIKitの古い
 コールバック様式(Objective-C由来のターゲット・アクションパターン)で、
 `#selector` で指すメソッドには `@objc` 属性が要る。
+`recognizer.location(in: self)` でタップ座標(pt)が取れる——didTapはこれを
+画面スケール(`window?.screen.scale`)でデバイスピクセルに変換してから
+リモートへのマウスクリック判定に渡す(ARCHITECTURE.md §3.6)。
 
 将来、テキスト選択(ドラッグ)、スクロールバック(スワイプ)、フォントサイズ変更(ピンチ)
 を足すときは、それぞれのレコグナイザをここに追加していく。

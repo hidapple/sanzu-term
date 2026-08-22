@@ -12,6 +12,8 @@ final class TerminalEngine {
     private let renderState: GhosttyRenderState
     private var rowIterator: GhosttyRenderStateRowIterator
     private var rowCells: GhosttyRenderStateRowCells
+    private let mouseEncoder: GhosttyMouseEncoder
+    private let mouseEvent: GhosttyMouseEvent
 
     /// Bytes the terminal wants sent back to the process (query responses
     /// like DA1/DSR). Fires synchronously during `feed`; forward to the pty
@@ -61,10 +63,25 @@ final class TerminalEngine {
             return nil
         }
 
+        var encoder: GhosttyMouseEncoder? = nil
+        var event: GhosttyMouseEvent? = nil
+        guard ghostty_mouse_encoder_new(nil, &encoder) == GHOSTTY_SUCCESS, let encoder,
+              ghostty_mouse_event_new(nil, &event) == GHOSTTY_SUCCESS, let event
+        else {
+            ghostty_mouse_encoder_free(encoder)
+            ghostty_render_state_row_cells_free(cells)
+            ghostty_render_state_row_iterator_free(iterator)
+            ghostty_render_state_free(state)
+            ghostty_terminal_free(terminal)
+            return nil
+        }
+
         self.terminal = terminal
         self.renderState = state
         self.rowIterator = iterator
         self.rowCells = cells
+        self.mouseEncoder = encoder
+        self.mouseEvent = event
 
         ghostty_terminal_set(
             terminal, GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -123,6 +140,8 @@ final class TerminalEngine {
     }
 
     deinit {
+        ghostty_mouse_event_free(mouseEvent)
+        ghostty_mouse_encoder_free(mouseEncoder)
         ghostty_render_state_row_cells_free(rowCells)
         ghostty_render_state_row_iterator_free(rowIterator)
         ghostty_render_state_free(renderState)
@@ -145,6 +164,57 @@ final class TerminalEngine {
     /// also emits size reports to the shell where protocol requires.
     func resize(cols: UInt16, rows: UInt16, cellWidthPx: UInt32, cellHeightPx: UInt32) {
         ghostty_terminal_resize(terminal, cols, rows, cellWidthPx, cellHeightPx)
+        // Keep the mouse encoder's pixel→cell geometry in lockstep; it has
+        // no view into the terminal's size.
+        var size = GhosttyMouseEncoderSize()
+        size.size = MemoryLayout<GhosttyMouseEncoderSize>.size
+        size.screen_width = UInt32(cols) * cellWidthPx
+        size.screen_height = UInt32(rows) * cellHeightPx
+        size.cell_width = cellWidthPx
+        size.cell_height = cellHeightPx
+        ghostty_mouse_encoder_setopt(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size)
+        mouseGeometryValid = true
+    }
+
+    /// Set once `resize` has given the mouse encoder real cell metrics;
+    /// encoding against the zeroed default would divide by a 0-px cell.
+    private var mouseGeometryValid = false
+
+    /// Encode a tap as a left-button press+release at a surface position
+    /// (device pixels, same scale as the cell size passed to `resize`).
+    ///
+    /// Returns nil when the remote app has not enabled mouse reporting —
+    /// the encoder is synced from the terminal's live DECSET state on
+    /// every call, and with tracking off it encodes to zero bytes. The
+    /// caller uses nil to fall back to local tap behavior.
+    func encodeMouseClick(pixelX: Float, pixelY: Float) -> [UInt8]? {
+        guard mouseGeometryValid else { return nil }
+        ghostty_mouse_encoder_setopt_from_terminal(mouseEncoder, terminal)
+        ghostty_mouse_event_set_button(mouseEvent, GHOSTTY_MOUSE_BUTTON_LEFT)
+        ghostty_mouse_event_set_position(
+            mouseEvent, GhosttyMousePosition(x: pixelX, y: pixelY))
+
+        var bytes: [UInt8] = []
+        for (action, pressed) in [
+            (GHOSTTY_MOUSE_ACTION_PRESS, false),
+            (GHOSTTY_MOUSE_ACTION_RELEASE, true),
+        ] {
+            // The encoder wants the button state as it was BEFORE each
+            // event: nothing held at press time, the button held at
+            // release time. (X10 mode reports no release; that encodes to
+            // zero bytes and the press alone is the whole click.)
+            var anyPressed = pressed
+            ghostty_mouse_encoder_setopt(
+                mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed)
+            ghostty_mouse_event_set_action(mouseEvent, action)
+            var buf = [CChar](repeating: 0, count: 64)
+            var len = 0
+            guard ghostty_mouse_encoder_encode(
+                mouseEncoder, mouseEvent, &buf, buf.count, &len
+            ) == GHOSTTY_SUCCESS else { continue }
+            bytes.append(contentsOf: buf[0..<len].map { UInt8(bitPattern: $0) })
+        }
+        return bytes.isEmpty ? nil : bytes
     }
 
     /// Feed raw VT bytes (e.g. SSH output) into the terminal.

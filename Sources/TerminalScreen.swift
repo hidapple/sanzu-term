@@ -28,6 +28,9 @@ struct TerminalScreen: View {
                     onInput: { session.send($0) },
                     onGridSizeChange: { cols, rows, cellPx in
                         session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
+                    },
+                    onMouseTap: { x, y in
+                        session.sendMouseTap(pixelX: x, pixelY: y)
                     })
             case .connecting:
                 connectingView

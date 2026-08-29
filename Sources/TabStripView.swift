@@ -6,7 +6,7 @@ import SwiftUI
 struct TabStripView: View {
     @Bindable var manager: SessionManager
 
-    @State private var pendingClose: TerminalSessionModel?
+    @State private var pendingClose: TerminalTabModel?
     @State private var showSettings = false
     @AppStorage("showsAgentPanel") private var showsAgentPanel = true
     @AppStorage("agentPanelEnabled") private var agentPanelEnabled = true
@@ -28,6 +28,29 @@ struct TabStripView: View {
                 .padding(.leading, 4)
             }
             chipStrip
+            // Pane splitting for the active tab's focused pane; hidden
+            // until there is a connected pane to split, capped when
+            // further panes would be unreadably small.
+            if manager.canSplitActiveTab {
+                Button {
+                    manager.splitActiveTab(axis: .horizontal)
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
+                }
+                Button {
+                    manager.splitActiveTab(axis: .vertical)
+                } label: {
+                    Image(systemName: "rectangle.split.1x2")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
+                }
+            }
             // Settings, reachable while a terminal is open (font size
             // applies live to the session behind the sheet). Pinned
             // outside the scroll area so it never scrolls away.
@@ -45,16 +68,32 @@ struct TabStripView: View {
         .frame(height: 42)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        // Hardware Cmd+T/Cmd+W; the buttons themselves are invisible
-        // chrome. Cmd+T opens the new-connection editor (a shortcut
-        // can't summon the + menu).
+        // Hardware Cmd+T/Cmd+W/Cmd+D; the buttons themselves are
+        // invisible chrome. Cmd+T opens the new-connection editor (a
+        // shortcut can't summon the + menu); Cmd+D / Cmd+Shift+D split
+        // the focused pane like the strip's split buttons.
         .background {
             Button("") { requestClose(manager.activeTab) }
                 .keyboardShortcut("w", modifiers: .command)
                 .opacity(0)
-            Button("") { manager.tabForNewSession().wantsNewConnectionSheet = true }
+            Button("") { manager.sessionForNewConnection().wantsNewConnectionSheet = true }
                 .keyboardShortcut("t", modifiers: .command)
                 .opacity(0)
+            Button("") { manager.splitActiveTab(axis: .horizontal) }
+                .keyboardShortcut("d", modifiers: .command)
+                .opacity(0)
+            Button("") { manager.splitActiveTab(axis: .vertical) }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .opacity(0)
+            // Close the focused pane (no-op on a single-pane tab — that
+            // is Cmd+W's job). Confirms via the pane's own dialog.
+            Button("") {
+                guard let tab = manager.activeTab,
+                      let focused = tab.focusedSession else { return }
+                tab.requestClosePane(focused)
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+            .opacity(0)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(isSheet: true)
@@ -77,14 +116,14 @@ struct TabStripView: View {
                     ForEach(connections) { connection in
                         Button(connection.displayName) {
                             ConnectionLauncher.connect(
-                                connection, in: manager.tabForNewSession())
+                                connection, in: manager.sessionForNewConnection())
                         }
                     }
                     if !connections.isEmpty {
                         Divider()
                     }
                     Button("New Connection…") {
-                        manager.tabForNewSession().wantsNewConnectionSheet = true
+                        manager.sessionForNewConnection().wantsNewConnectionSheet = true
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -101,16 +140,16 @@ struct TabStripView: View {
         }
     }
 
-    private func chip(for tab: TerminalSessionModel) -> some View {
+    private func chip(for tab: TerminalTabModel) -> some View {
         let isActive = manager.activeTabID == tab.id
         return HStack(spacing: 4) {
-            // Red = rang the bell in the background (agent wants the
-            // user), green = connected and quiet.
+            // Red = a pane rang the bell in the background (agent wants
+            // the user), green = connected and quiet.
             if tab.needsAttention {
                 Circle()
                     .fill(.red)
                     .frame(width: 6, height: 6)
-            } else if tab.state == .connected {
+            } else if tab.isConnected {
                 Circle()
                     .fill(.green)
                     .frame(width: 6, height: 6)
@@ -158,9 +197,9 @@ struct TabStripView: View {
         }
     }
 
-    private func requestClose(_ tab: TerminalSessionModel?) {
+    private func requestClose(_ tab: TerminalTabModel?) {
         guard let tab else { return }
-        if tab.state == .connected {
+        if tab.isConnected {
             pendingClose = tab
         } else {
             manager.close(tab)

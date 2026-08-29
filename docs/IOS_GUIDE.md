@@ -468,6 +468,12 @@ first responderは解除しない**。そのため次のタップで `becomeFirs
   キーボードを出せという意味ではない
 - first responderでキーボード表示中 → 何もしない
 
+タブ分割(ARCHITECTURE.md §6)では**グリッドが複数**あるが、first responderは
+常に1つなのでキーボードの行き先は自然に「最後にタップしたペイン」になる。
+モデル側の`focusedSessionID`はこのfirst responderの鏡で、`didTap`冒頭の
+`onFocus`コールバックが同期する(分割ターゲットとフォーカス枠がキーボードと
+ずれない)。
+
 ### キーボードのジオメトリ — SwiftUI自動回避の罠と手動管理
 
 SwiftUIは既定で「キーボード回避」を行う: キーボード領域がセーフエリアの一種

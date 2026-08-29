@@ -2,12 +2,13 @@ import Foundation
 import Observation
 
 /// Owns the window's session tabs (Safari model: a tab is either an
-/// unconnected home screen or a live terminal). One instance per window
-/// scene — OS multiwindow gives each window its own manager.
+/// unconnected home screen or a live terminal, now possibly split into
+/// panes). One instance per window scene — OS multiwindow gives each
+/// window its own manager.
 @MainActor
 @Observable
 final class SessionManager {
-    private(set) var tabs: [TerminalSessionModel] = []
+    private(set) var tabs: [TerminalTabModel] = []
     var activeTabID: UUID? {
         didSet {
             // Looking at a tab answers its attention request.
@@ -15,7 +16,7 @@ final class SessionManager {
         }
     }
 
-    var activeTab: TerminalSessionModel? {
+    var activeTab: TerminalTabModel? {
         tabs.first { $0.id == activeTabID }
     }
 
@@ -24,9 +25,8 @@ final class SessionManager {
     /// tab / respawn an identical one). In that state the strip shows
     /// only the tab-shaped + button, whose tap actually adds a tab, so
     /// looks and behavior agree (UI iteration with the user 2026-08-11).
-    var chipTabs: [TerminalSessionModel] {
-        if tabs.count == 1, let only = tabs.first,
-           only.state != .connected, only.state != .connecting {
+    var chipTabs: [TerminalTabModel] {
+        if tabs.count == 1, let only = tabs.first, !only.showsTerminal {
             return []
         }
         return tabs
@@ -43,46 +43,97 @@ final class SessionManager {
         newTab()
     }
 
-    func newTab() {
-        let tab = TerminalSessionModel()
-        // A bell or desktop notification on a background tab means some
-        // process there (typically an agent finishing or asking for
-        // input) wants the user; the active tab is already on screen, so
-        // its signals are ignored.
-        tab.onBellFired = { [weak self, weak tab] in
-            guard let self, let tab else { return }
-            if self.activeTabID != tab.id {
-                tab.flagAttention(message: nil)
-            }
-        }
-        tab.onNotified = { [weak self, weak tab] message in
-            guard let self, let tab else { return }
-            if self.activeTabID != tab.id {
-                tab.flagAttention(message: message)
-            }
-        }
+    @discardableResult
+    func newTab() -> TerminalTabModel {
+        let session = TerminalSessionModel()
+        let tab = TerminalTabModel(session: session)
+        wire(session, in: tab)
         tabs.append(tab)
         activeTabID = tab.id
+        return tab
     }
 
-    /// The tab to start a new session in: reuse the active tab when it is
-    /// an idle home screen (avoids leaving a stray empty tab behind),
-    /// otherwise open a fresh one. Returned tab is made active.
-    @discardableResult
-    func tabForNewSession() -> TerminalSessionModel {
-        if let active = activeTab, active.state == .disconnected {
-            return active
+    /// Attach the tab-context callbacks every session needs, whether it
+    /// was born with its tab or added by a split.
+    private func wire(_ session: TerminalSessionModel, in tab: TerminalTabModel) {
+        // A bell or desktop notification in a background tab means some
+        // process there (typically an agent finishing or asking for
+        // input) wants the user. The active tab is already on screen —
+        // even its non-focused panes are visible — so its signals are
+        // ignored.
+        session.onBellFired = { [weak self, weak session, weak tab] in
+            guard let self, let session, let tab else { return }
+            if self.activeTabID != tab.id {
+                session.flagAttention(message: nil)
+            }
         }
-        newTab()
-        return activeTab!
+        session.onNotified = { [weak self, weak session, weak tab] message in
+            guard let self, let session, let tab else { return }
+            if self.activeTabID != tab.id {
+                session.flagAttention(message: message)
+            }
+        }
+        // A pane whose session ended (exit, cancelled connect, cleared
+        // failure) gives its space back to its sibling. A sole pane
+        // stays put — the tab simply becomes the home page, as before
+        // splits existed.
+        session.onStateChanged = { [weak session, weak tab] state in
+            guard state == .disconnected, let session, let tab else { return }
+            tab.removePane(session)
+        }
     }
 
-    /// Disconnects (if needed) and removes the tab. The last tab is
-    /// replaced with a fresh home tab so the window is never empty; when
-    /// the active tab closes, its nearest neighbor takes over.
-    func close(_ tab: TerminalSessionModel) {
+    /// The session to start a new connection in: reuse the active tab
+    /// when it is an idle single-pane home screen (avoids leaving a
+    /// stray empty tab behind), otherwise open a fresh tab.
+    @discardableResult
+    func sessionForNewConnection() -> TerminalSessionModel {
+        if let active = activeTab, active.paneCount == 1,
+           let session = active.sessions.first, session.state == .disconnected {
+            return session
+        }
+        return newTab().sessions.first!
+    }
+
+    // MARK: Splitting
+
+    /// Enough for an iPad screen; beyond this, cells get too small to
+    /// be readable. Settings candidate if anyone asks.
+    static let maxPanesPerTab = 4
+
+    var canSplitActiveTab: Bool {
+        guard let tab = activeTab, tab.paneCount < Self.maxPanesPerTab,
+              let focused = tab.focusedSession
+        else { return false }
+        return focused.state == .connected && focused.currentConfig != nil
+    }
+
+    /// Split the active tab's focused pane: a new session to the same
+    /// destination opens beside (.horizontal) or below (.vertical) it.
+    /// v1 opens a separate SSH connection per pane; multiplexing shell
+    /// channels over one connection can replace this without UI change.
+    func splitActiveTab(axis: TerminalTabModel.SplitAxis) {
+        guard canSplitActiveTab, let tab = activeTab,
+              let source = tab.focusedSession, let config = source.currentConfig
+        else { return }
+        let session = TerminalSessionModel()
+        session.title = source.title
+        wire(session, in: tab)
+        tab.split(source, adding: session, axis: axis)
+        session.connect(config: config)
+    }
+
+    /// Disconnects every pane (if needed) and removes the tab. The last
+    /// tab is replaced with a fresh home tab so the window is never
+    /// empty; when the active tab closes, its nearest neighbor takes
+    /// over.
+    func close(_ tab: TerminalTabModel) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        tab.disconnect()
+        // Snapshot: disconnecting mutates the pane tree via the
+        // state-change callback.
+        for session in tab.sessions {
+            session.disconnect()
+        }
         tabs.remove(at: index)
         if tabs.isEmpty {
             newTab()

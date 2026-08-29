@@ -33,11 +33,10 @@ struct ContentView: View {
                 }
                 if let tab = manager.activeTab {
                     Group {
-                        switch tab.state {
-                        case .connected, .connecting:
-                            TerminalScreen(session: tab)
-                        default:
-                            HomeView(session: tab)
+                        if tab.showsTerminal {
+                            TerminalScreen(tab: tab)
+                        } else if let session = tab.sessions.first {
+                            HomeView(session: session)
                         }
                     }
                     // Re-create the content views when switching tabs so
@@ -55,7 +54,21 @@ struct ContentView: View {
         // to the uncovered area; nothing else here takes text input
         // (sheets present in their own context and keep avoidance).
         .ignoresSafeArea(.keyboard)
-        .modifier(SessionAlerts(session: manager.activeTab))
+        // Alerts follow the pane that needs one (host-key prompts win
+        // over failures) — with splits, that is not always the focused
+        // pane.
+        .modifier(SessionAlerts(session: manager.activeTab?.alertSession))
+        // Dev-only (SANZU_DEV_AUTOSPLIT=1): split once as soon as the
+        // auto-connected session allows it — simctl cannot tap the
+        // strip's split button (same rationale as SANZU_DEV_AUTOFOCUS).
+        .task {
+            guard ProcessInfo.processInfo.environment["SANZU_DEV_AUTOSPLIT"] == "1"
+            else { return }
+            while !manager.canSplitActiveTab {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            manager.splitActiveTab(axis: .horizontal)
+        }
     }
 }
 

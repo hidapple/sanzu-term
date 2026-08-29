@@ -316,6 +316,16 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "切断してこのタブを閉じますか?" } }
       }
     },
+    "Disconnect and close this pane?" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "切断してこのペインを閉じますか?" } }
+      }
+    },
+    "Close Pane" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ペインを閉じる" } }
+      }
+    },
     "Disconnect from the server?" : {
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "サーバーから切断しますか?" } }

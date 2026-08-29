@@ -14,6 +14,9 @@ struct TerminalGridView: UIViewRepresentable {
     /// Offers a tap (position in device pixels) to the remote as a mouse
     /// click; returns whether the remote consumed it (mouse reporting on).
     var onMouseTap: ((_ pixelX: Float, _ pixelY: Float) -> Bool)?
+    /// Fires on every tap, before anything else: in a split tab this is
+    /// how the model learns which pane the keyboard moved to.
+    var onFocus: (() -> Void)?
 
     func makeUIView(context: Context) -> TerminalGridUIView {
         TerminalGridUIView()
@@ -25,6 +28,7 @@ struct TerminalGridView: UIViewRepresentable {
         view.onInput = onInput
         view.onGridSizeChange = onGridSizeChange
         view.onMouseTap = onMouseTap
+        view.onFocus = onFocus
     }
 }
 
@@ -49,6 +53,7 @@ final class TerminalGridUIView: UIView {
     var onInput: ((String) -> Void)?
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
     var onMouseTap: ((Float, Float) -> Bool)?
+    var onFocus: (() -> Void)?
 
     /// Changing the size rebuilds the cell metrics and re-reports the
     /// grid, so a mid-session font change reflows the terminal locally
@@ -280,6 +285,9 @@ final class TerminalGridUIView: UIView {
     }
 
     @objc private func didTap(_ recognizer: UITapGestureRecognizer) {
+        // Focus first: in a split tab the model tracks which pane the
+        // keyboard belongs to, and any tap on this grid claims it.
+        onFocus?()
         // Offer the tap to the remote first: full-screen apps that enable
         // mouse reporting (htop, herdr tabs, tmux `mouse on`, …) expect
         // taps as clicks. Positions go out in device pixels to match the

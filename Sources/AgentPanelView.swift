@@ -13,28 +13,34 @@ import SwiftUI
 struct AgentPanelView: View {
     @Bindable var manager: SessionManager
 
-    private var sessions: [TerminalSessionModel] {
-        manager.tabs.filter { $0.state == .connected }
+    /// One entry per tab with a connected session. The first connected
+    /// pane represents the tab — v1 split panes share the destination,
+    /// so polling every pane would list the same server's agents twice
+    /// under identical headers.
+    private var monitored: [(tab: TerminalTabModel, session: TerminalSessionModel)] {
+        manager.tabs.compactMap { tab in
+            tab.sessions.first { $0.state == .connected }.map { (tab, $0) }
+        }
     }
 
     var body: some View {
         List {
-            ForEach(sessions) { session in
+            ForEach(monitored, id: \.tab.id) { entry in
                 Section {
-                    if session.needsAttention {
-                        attentionRow(session)
+                    if entry.tab.needsAttention {
+                        attentionRow(entry.tab)
                     }
-                    ForEach(session.agents) { agent in
-                        agentRow(agent, session: session)
+                    ForEach(entry.session.agents) { agent in
+                        agentRow(agent, tab: entry.tab, session: entry.session)
                     }
                 } header: {
-                    Text(session.title)
+                    Text(entry.tab.title)
                 }
             }
         }
         .listStyle(.sidebar)
         .overlay {
-            if sessions.allSatisfy({ $0.agents.isEmpty && !$0.needsAttention }) {
+            if monitored.allSatisfy({ $0.session.agents.isEmpty && !$0.tab.needsAttention }) {
                 ContentUnavailableView(
                     "No agents running",
                     systemImage: "sparkles",
@@ -45,26 +51,28 @@ struct AgentPanelView: View {
         // it disappears (or the feature is switched off).
         .task {
             while !Task.isCancelled {
-                for session in manager.tabs where session.state == .connected {
-                    await session.pollAgents()
+                for entry in monitored {
+                    await entry.session.pollAgents()
                 }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
     }
 
-    /// Session-level attention: an agent rang the bell or sent a
-    /// notification while this tab was in the background.
-    private func attentionRow(_ session: TerminalSessionModel) -> some View {
+    /// Tab-level attention: an agent rang the bell or sent a
+    /// notification while the tab was in the background. The message
+    /// lives on whichever pane received it.
+    private func attentionRow(_ tab: TerminalTabModel) -> some View {
         Button {
-            manager.activeTabID = session.id
+            manager.activeTabID = tab.id
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "bell.fill")
                     .font(.footnote)
                     .foregroundStyle(.red)
                     .frame(width: 18)
-                Text(session.attentionMessage ?? String(localized: "Attention"))
+                Text(tab.sessions.compactMap(\.attentionMessage).first
+                    ?? String(localized: "Attention"))
                     .font(.callout)
                     .lineLimit(2)
             }
@@ -73,11 +81,13 @@ struct AgentPanelView: View {
         .foregroundStyle(.primary)
     }
 
-    private func agentRow(_ agent: RemoteAgent, session: TerminalSessionModel) -> some View {
+    private func agentRow(
+        _ agent: RemoteAgent, tab: TerminalTabModel, session: TerminalSessionModel
+    ) -> some View {
         Button {
             // App-side: show the tab. Server-side: ask the agent's
             // multiplexer (tmux/herdr) to switch to its pane.
-            manager.activeTabID = session.id
+            manager.activeTabID = tab.id
             session.focusAgent(agent)
         } label: {
             HStack(spacing: 10) {

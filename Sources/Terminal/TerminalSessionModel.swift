@@ -66,9 +66,25 @@ final class TerminalSessionModel: Identifiable {
         var decide: @Sendable (Bool) -> Void
     }
 
-    private(set) var state: State = .disconnected
+    private(set) var state: State = .disconnected {
+        didSet {
+            guard state != oldValue else { return }
+            onStateChanged?(state)
+        }
+    }
     private(set) var snapshot: TerminalSnapshot?
     var hostKeyPrompt: HostKeyPrompt?
+
+    /// Fires on every state transition (main actor, synchronously from
+    /// the setter). SessionManager uses the `.disconnected` transition to
+    /// remove a closed pane from its tab.
+    @ObservationIgnored var onStateChanged: ((State) -> Void)?
+
+    /// Config of the current (or last) connection attempt, kept so a
+    /// split can open a second session to the same destination. Holds the
+    /// resolved auth secret — the same in-memory exposure as the live
+    /// connection that was made from it.
+    @ObservationIgnored private(set) var currentConfig: SSHConnectionConfig?
 
     // MARK: Agent-awareness signals (tab badges / agent panel)
 
@@ -401,6 +417,7 @@ final class TerminalSessionModel: Identifiable {
 
     func connect(config: SSHConnectionConfig) {
         guard state != .connecting, state != .connected else { return }
+        currentConfig = config
         expectingDisconnect = false
         connectGeneration += 1
         let generation = connectGeneration

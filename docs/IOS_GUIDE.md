@@ -625,7 +625,31 @@ addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didT
 画面スケール(`window?.screen.scale`)でデバイスピクセルに変換してから
 リモートへのマウスクリック判定に渡す(ARCHITECTURE.md §3.6)。
 
-将来、テキスト選択(ドラッグ)、スクロールバック(スワイプ)、フォントサイズ変更(ピンチ)
+スクロール(ARCHITECTURE.md §3.7)は**非表示のUIScrollViewを
+「物理エンジン」として使う**(WWDC 2014 #235で示された定石):
+
+```swift
+scrollDriver.isHidden = true
+scrollDriver.delegate = self
+addSubview(scrollDriver)
+addGestureRecognizer(scrollDriver.panGestureRecognizer)  // ← ここが肝
+```
+
+- スクロールビューの`panGestureRecognizer`を**自分のビューに移植**すると、
+  タッチはこのビューで受けつつ、追従・慣性・減速の計算は
+  UIScrollViewがcontentOffsetとしてやってくれる。デリゲートの
+  `scrollViewDidScroll`でオフセットを端末の行位置にマッピングするだけ
+- 自前の`UIPanGestureRecognizer`+行量子化を最初に実装したが、
+  **慣性ゼロ+1セル分のデッドゾーン**で「反応が鈍い」と実機で不評、
+  この方式に差し替えた(2026-08-30)
+- スクロールビューのpanはトラックパッドの2本指スクロール/ホイールも
+  ネイティブに扱う(自前panで必要だった`allowedScrollTypesMask`は不要)
+- プログラムからオフセットを書くときは抑制フラグを立てて
+  `scrollViewDidScroll`の反応を止める。**ジェスチャ中(isDragging/
+  isDecelerating)はオフセットを書かない**——指がオーナー
+- タップとの同居は従来どおり(パンは移動が始まるまで発火しない)
+
+将来、テキスト選択(ドラッグ)、フォントサイズ変更(ピンチ)
 を足すときは、それぞれのレコグナイザをここに追加していく。
 
 ## 8. その他、コードに出てくるiOS文脈の小物

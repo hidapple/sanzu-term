@@ -17,6 +17,13 @@ struct TerminalGridView: UIViewRepresentable {
     /// Fires on every tap, before anything else: in a split tab this is
     /// how the model learns which pane the keyboard moved to.
     var onFocus: (() -> Void)?
+    /// Remote-mode scroll, in whole rows (positive = the user pulled the
+    /// content down, i.e. wants to see older output), with the gesture
+    /// position in device pixels for mouse-wheel reporting.
+    var onScroll: ((_ rows: Int, _ pixelX: Float, _ pixelY: Float) -> Void)?
+    /// Local-scrollback scroll to an absolute history row (the
+    /// snapshot's `scrollOffset` row space).
+    var onScrollToRow: ((_ row: Int) -> Void)?
 
     func makeUIView(context: Context) -> TerminalGridUIView {
         TerminalGridUIView()
@@ -29,6 +36,8 @@ struct TerminalGridView: UIViewRepresentable {
         view.onGridSizeChange = onGridSizeChange
         view.onMouseTap = onMouseTap
         view.onFocus = onFocus
+        view.onScroll = onScroll
+        view.onScrollToRow = onScrollToRow
     }
 }
 
@@ -46,7 +55,27 @@ final class TerminalGridUIView: UIView {
     // that visibly oscillates when the keyboard changes the layout.
     var snapshot: TerminalSnapshot? {
         didSet {
-            setNeedsDisplay()
+            defer { syncScrollDriver() }
+            // Invalidate only what changed: the engine reports rebuilt
+            // rows, and the cursor's old/new rows repaint for its move.
+            // UIKit unions the rects (scattered rows widen to their
+            // bounding band); a reshaped grid or an active IME overlay
+            // falls back to a full repaint.
+            guard let new = snapshot, let old = oldValue,
+                  old.cols == new.cols, old.rows == new.rows, preedit == nil
+            else {
+                setNeedsDisplay()
+                return
+            }
+            var rows = new.dirtyRows
+            if let cursor = old.cursor { rows.insert(cursor.y) }
+            if let cursor = new.cursor { rows.insert(cursor.y) }
+            let cellH = metrics.cellSize.height
+            for range in rows.rangeView {
+                setNeedsDisplay(CGRect(
+                    x: 0, y: CGFloat(range.lowerBound) * cellH,
+                    width: bounds.width, height: CGFloat(range.count) * cellH))
+            }
         }
     }
 
@@ -54,6 +83,8 @@ final class TerminalGridUIView: UIView {
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
     var onMouseTap: ((Float, Float) -> Bool)?
     var onFocus: (() -> Void)?
+    var onScroll: ((Int, Float, Float) -> Void)?
+    var onScrollToRow: ((Int) -> Void)?
 
     /// Changing the size rebuilds the cell metrics and re-reports the
     /// grid, so a mid-session font change reflows the terminal locally
@@ -63,6 +94,7 @@ final class TerminalGridUIView: UIView {
         didSet {
             guard fontSize != oldValue else { return }
             metrics = FontMetrics(size: fontSize)
+            lineCache.removeAll()
             lastReportedGrid = (0, 0)
             setNeedsLayout()
             setNeedsDisplay()
@@ -84,6 +116,10 @@ final class TerminalGridUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if scrollDriver.frame != bounds {
+            scrollDriver.frame = bounds
+            syncScrollDriver()
+        }
         // Report the cell grid that fits the usable bounds (above the
         // keyboard); the session resizes the terminal and remote PTY to
         // match, and the shell reflows — the view itself never moves.
@@ -134,6 +170,18 @@ final class TerminalGridUIView: UIView {
         isOpaque = true
         contentMode = .redraw
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
+        // Scroll physics: a hidden UIScrollView is the gesture driver —
+        // its pan recognizer (attached HERE, so it sees our touches,
+        // trackpad two-finger scrolls, and mouse wheels) feeds native
+        // tracking/momentum/deceleration into contentOffset, and the
+        // delegate maps that onto the terminal. A hand-rolled pan was
+        // tried first and felt dead: no momentum, and a full cell of
+        // travel before anything moved.
+        scrollDriver.isHidden = true
+        scrollDriver.delegate = self
+        scrollDriver.contentInsetAdjustmentBehavior = .never
+        addSubview(scrollDriver)
+        addGestureRecognizer(scrollDriver.panGestureRecognizer)
         // Track actual keyboard visibility: the dismiss key hides the
         // keyboard without resigning first responder, so responder state
         // alone cannot tell us whether a tap should re-summon it.
@@ -313,6 +361,53 @@ final class TerminalGridUIView: UIView {
         // is the keyboard's dismiss key.
     }
 
+    // MARK: Scroll driver (hidden UIScrollView = native scroll physics)
+
+    let scrollDriver = UIScrollView()
+    /// Set while this view writes the driver's offset/size itself, so
+    /// the delegate ignores the resulting scrollViewDidScroll.
+    private var syncingDriver = false
+    /// Delta mode's last consumed offset (whole-row aligned).
+    private var driverLastY: CGFloat = 0
+    /// Runway for delta (remote) mode: effectively infinite, offset
+    /// parked mid-way and re-centered between gestures.
+    private static let driverRunway: CGFloat = 1_000_000
+
+    /// Mirror the terminal's scroll state into the driver. Local
+    /// scrollback maps absolutely (contentOffset ⇄ viewport row, sized
+    /// so the drag limit lands exactly on the live bottom); remote mode
+    /// just needs runway for deltas. Never moves the offset under an
+    /// active gesture — the finger owns it.
+    func syncScrollDriver() {
+        guard let snapshot else { return }
+        syncingDriver = true
+        defer { syncingDriver = false }
+        let cellH = metrics.cellSize.height
+        let gestureActive = scrollDriver.isDragging || scrollDriver.isDecelerating
+        if snapshot.wantsRemoteScroll {
+            if scrollDriver.contentSize.height != Self.driverRunway {
+                scrollDriver.contentSize = CGSize(
+                    width: bounds.width, height: Self.driverRunway)
+            }
+            if !gestureActive {
+                let center = Self.driverRunway / 2
+                scrollDriver.contentOffset = CGPoint(x: 0, y: center)
+                driverLastY = center
+            }
+        } else {
+            let historyRows = max(0, snapshot.scrollTotal - snapshot.rows)
+            let contentHeight = CGFloat(historyRows) * cellH + bounds.height
+            if abs(scrollDriver.contentSize.height - contentHeight) > 0.5 {
+                scrollDriver.contentSize = CGSize(
+                    width: bounds.width, height: contentHeight)
+            }
+            if !gestureActive {
+                scrollDriver.contentOffset = CGPoint(
+                    x: 0, y: CGFloat(snapshot.scrollOffset) * cellH)
+            }
+        }
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         // While composing, arrows/escape belong to the IME (candidate
         // navigation, cancel); intercepting them breaks conversion.
@@ -414,17 +509,25 @@ final class TerminalGridUIView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let snapshot else { return }
+        let drawStart = Self.drawLogEnabled ? CFAbsoluteTimeGetCurrent() : 0
         let cellW = metrics.cellSize.width
         let cellH = metrics.cellSize.height
 
+        // Only the rows intersecting the invalidated rect are redrawn —
+        // paired with the dirty-row invalidation in `snapshot.didSet`,
+        // a keystroke echo repaints one row band, not the whole grid.
+        let firstRow = max(0, Int(rect.minY / cellH))
+        let lastRow = min(snapshot.cells.count, Int(ceil(rect.maxY / cellH)))
+        guard firstRow < lastRow else { return }
+
         ctx.setFillColor(snapshot.background.cgColor())
-        ctx.fill(bounds)
+        ctx.fill(rect)
 
         // Pass 1: cell backgrounds. Spacer tails are iterated like any other
         // column and carry their own resolved background, so every cell
         // paints exactly one column.
-        for (y, row) in snapshot.cells.enumerated() {
-            for (x, cell) in row.enumerated() {
+        for y in firstRow..<lastRow {
+            for (x, cell) in snapshot.cells[y].enumerated() {
                 let colors = resolve(cell, in: snapshot)
                 guard let bg = colors.background, bg != snapshot.background else { continue }
                 ctx.setFillColor(bg.cgColor())
@@ -439,7 +542,8 @@ final class TerminalGridUIView: UIView {
         // character covers both of its cells — a one-cell cursor would
         // visually chop 全角 glyphs in half.
         let cursorSpan = cursorCellSpan(in: snapshot)
-        if let cursor = snapshot.cursor, let cursorSpan {
+        if let cursor = snapshot.cursor, let cursorSpan,
+           cursor.y >= firstRow, cursor.y < lastRow {
             drawCursor(cursor, span: cursorSpan, in: ctx, snapshot: snapshot)
         }
 
@@ -451,7 +555,8 @@ final class TerminalGridUIView: UIView {
         ctx.translateBy(x: 0, y: bounds.height)
         ctx.scaleBy(x: 1, y: -1)
 
-        for (y, row) in snapshot.cells.enumerated() {
+        for y in firstRow..<lastRow {
+            let row = snapshot.cells[y]
             let cellTop = CGFloat(y) * cellH
             let baseline = bounds.height - (cellTop + metrics.ascent)
             for (x, cell) in row.enumerated() {
@@ -497,7 +602,18 @@ final class TerminalGridUIView: UIView {
 
         // Pass 4: IME preedit overlay, on top of everything.
         drawPreeditOverlay(in: ctx)
+
+        if Self.drawLogEnabled {
+            let ms = (CFAbsoluteTimeGetCurrent() - drawStart) * 1000
+            NSLog("SANZU draw %.2fms rows=%d-%d cache=%d",
+                  ms, firstRow, lastRow, lineCache.count)
+        }
     }
+
+    /// Dev-only (SANZU_DEV_DRAWLOG=1): time every draw pass for perf
+    /// verification from the CLI (`log show` on the simulator).
+    private static let drawLogEnabled =
+        ProcessInfo.processInfo.environment["SANZU_DEV_DRAWLOG"] == "1"
 
     private struct ResolvedColors {
         var foreground: TermColor
@@ -516,16 +632,37 @@ final class TerminalGridUIView: UIView {
         return ResolvedColors(foreground: fg, background: cell.background)
     }
 
+    /// CTLine cache: terminal content repeats massively (ASCII glyphs in
+    /// a handful of colors), and CTLineCreateWithAttributedString was
+    /// the dominant cost of a full-screen draw — an iPad-portrait grid
+    /// is >10k cells. Keyed by everything that affects the line; reset
+    /// on font-size change and capped against pathological screens.
+    private struct LineKey: Hashable {
+        var text: String
+        var bold: Bool
+        var italic: Bool
+        var color: TermColor
+        var alphaMilli: Int
+    }
+    private var lineCache: [LineKey: CTLine] = [:]
+
     private func makeLine(
         text: String, cell: TerminalSnapshot.Cell, color: TermColor, alpha: CGFloat
     ) -> CTLine {
+        let key = LineKey(
+            text: text, bold: cell.bold, italic: cell.italic,
+            color: color, alphaMilli: Int(alpha * 1000))
+        if let cached = lineCache[key] { return cached }
         let font = metrics.font(bold: cell.bold, italic: cell.italic)
         let attributed = NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String):
                 color.cgColor(alpha: alpha),
         ])
-        return CTLineCreateWithAttributedString(attributed)
+        let line = CTLineCreateWithAttributedString(attributed)
+        if lineCache.count >= 8192 { lineCache.removeAll(keepingCapacity: true) }
+        lineCache[key] = line
+        return line
     }
 
     /// The cell span the cursor visually occupies: the base cell x and the
@@ -616,6 +753,55 @@ private struct FontMetrics {
         case (false, true): italic
         case (true, true): boldItalic
         }
+    }
+}
+
+// MARK: Scroll driver delegate
+
+extension TerminalGridUIView: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !syncingDriver, let snapshot else { return }
+        let cellH = metrics.cellSize.height
+        if snapshot.wantsRemoteScroll {
+            // Delta mode: whole rows consumed from the offset movement;
+            // the sub-row remainder stays for the next callback.
+            let delta = scrollView.contentOffset.y - driverLastY
+            let rows = Int(delta / cellH)
+            guard rows != 0 else { return }
+            driverLastY += CGFloat(rows) * cellH
+            let location = scrollDriver.panGestureRecognizer.location(in: self)
+            let scale = window?.screen.scale ?? 2
+            // Offset grew = content pushed up = toward newer output =
+            // wheel down; the callback convention is positive = older.
+            onScroll?(-rows, Float(location.x * scale), Float(location.y * scale))
+        } else {
+            let row = Int((scrollView.contentOffset.y / cellH).rounded())
+            let clamped = max(0, min(row, max(0, snapshot.scrollTotal - snapshot.rows)))
+            guard clamped != snapshot.scrollOffset else { return }
+            onScrollToRow?(clamped)
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        recenterDriverAfterGesture()
+    }
+
+    func scrollViewDidEndDragging(
+        _ scrollView: UIScrollView, willDecelerate decelerate: Bool
+    ) {
+        if !decelerate {
+            recenterDriverAfterGesture()
+        }
+    }
+
+    /// Delta mode drifts the offset along the runway; park it back at
+    /// the center between gestures so it can never reach an edge.
+    private func recenterDriverAfterGesture() {
+        guard snapshot?.wantsRemoteScroll == true else { return }
+        syncingDriver = true
+        scrollDriver.contentOffset = CGPoint(x: 0, y: Self.driverRunway / 2)
+        driverLastY = Self.driverRunway / 2
+        syncingDriver = false
     }
 }
 

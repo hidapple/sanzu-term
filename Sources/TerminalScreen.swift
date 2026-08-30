@@ -85,7 +85,13 @@ private struct PaneView: View {
                     onMouseTap: { x, y in
                         session.sendMouseTap(pixelX: x, pixelY: y)
                     },
-                    onFocus: { tab.focusedSessionID = session.id })
+                    onFocus: { tab.focusedSessionID = session.id },
+                    onScroll: { rows, x, y in
+                        session.scroll(rows: rows, pixelX: x, pixelY: y)
+                    },
+                    onScrollToRow: { row in
+                        session.scrollTo(historyRow: row)
+                    })
             case .connecting:
                 connectingView
             default:

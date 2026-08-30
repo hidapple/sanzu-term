@@ -69,6 +69,16 @@ struct ContentView: View {
             }
             manager.splitActiveTab(axis: .horizontal)
         }
+        // Dev-only (SANZU_DEV_AUTOSCROLL=<rows>): scroll the focused
+        // pane 10s after launch — simctl cannot inject pan gestures.
+        // Positive rows = toward older output.
+        .task {
+            guard let rows = ProcessInfo.processInfo
+                .environment["SANZU_DEV_AUTOSCROLL"].flatMap(Int.init)
+            else { return }
+            try? await Task.sleep(for: .seconds(10))
+            manager.activeTab?.focusedSession?.scroll(rows: rows, pixelX: 0, pixelY: 0)
+        }
     }
 }
 

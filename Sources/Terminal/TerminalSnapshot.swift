@@ -52,4 +52,21 @@ struct TerminalSnapshot {
     var cells: [[Cell]]
     /// nil when the cursor is hidden or scrolled out of the viewport.
     var cursor: Cursor?
+    /// Rows rebuilt since the previous snapshot (the rest were served
+    /// from the engine's row cache unchanged). The renderer uses this to
+    /// invalidate only the changed rows; a reshaped grid reports all
+    /// rows.
+    var dirtyRows = IndexSet()
+
+    // MARK: Scroll state (drives the view's scroll physics)
+
+    /// Total rows in the scrollable area (scrollback + active screen).
+    var scrollTotal = 0
+    /// Viewport's row offset from the top of the scrollable area;
+    /// `scrollTotal - rows` when pinned to the live bottom.
+    var scrollOffset = 0
+    /// True when scroll gestures belong to the remote (mouse tracking
+    /// enabled, or the alternate screen where wheel = arrow keys) rather
+    /// than the local scrollback viewport.
+    var wantsRemoteScroll = false
 }

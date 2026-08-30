@@ -550,7 +550,51 @@ final class TerminalSessionModel: Identifiable {
     }
 
     func send(_ text: String) {
+        // Typing while reading history snaps back to the live output
+        // (standard terminal behavior) — otherwise the response lands
+        // out of sight. Guarded so the common case costs one struct
+        // read, not a cache-invalidating scroll per keystroke.
+        if let engine, !engine.isViewportAtBottom {
+            engine.scrollViewportToBottom()
+            snapshot = engine.snapshot()
+        }
         connection?.send(text)
+    }
+
+    /// Route a scroll gesture (positive rows = reveal older content).
+    /// Mirrors what desktop terminals do with the wheel:
+    /// 1. Remote mouse reporting on → wheel events (tmux `mouse on`,
+    ///    htop, … scroll their own view/history).
+    /// 2. Alternate screen without mouse reporting → arrow keys, so
+    ///    pagers and editors (less, vim) page as expected. DECCKM
+    ///    picks the sequence flavor.
+    /// 3. Plain primary screen → scroll the local scrollback viewport.
+    func scroll(rows: Int, pixelX: Float, pixelY: Float) {
+        guard state == .connected, let engine, rows != 0 else { return }
+        if let bytes = engine.encodeMouseWheel(rows: rows, pixelX: pixelX, pixelY: pixelY) {
+            connection?.send(bytes)
+            return
+        }
+        if engine.isAlternateScreenActive {
+            let up = rows > 0
+            let sequence = engine.isCursorKeysApplicationMode
+                ? (up ? "\u{1b}OA" : "\u{1b}OB")
+                : (up ? "\u{1b}[A" : "\u{1b}[B")
+            connection?.send(String(
+                repeating: sequence, count: min(abs(rows), 30)))
+            return
+        }
+        engine.scrollViewport(byRows: -rows)
+        snapshot = engine.snapshot()
+    }
+
+    /// Jump the local scrollback viewport to an absolute history row —
+    /// the scroll driver's position, in the snapshot's `scrollOffset`
+    /// row space.
+    func scrollTo(historyRow row: Int) {
+        guard state == .connected, let engine else { return }
+        engine.scrollViewport(toRow: row)
+        snapshot = engine.snapshot()
     }
 
     /// Forward a tap to the remote as a mouse click (press+release) when
@@ -585,10 +629,31 @@ final class TerminalSessionModel: Identifiable {
         // State settles via didClose.
     }
 
+    /// Set while a snapshot publish is queued behind pending output
+    /// chunks; the flush task clears it.
+    @ObservationIgnored private var snapshotFlushScheduled = false
+
     private func didReceive(_ bytes: [UInt8]) {
         guard let engine else { return }
+        // Parse immediately — engine callbacks (query responses, bell,
+        // title) must stay timely.
         engine.feed(bytes)
-        snapshot = engine.snapshot()
+        // But publish the snapshot at most once per main-actor tick. A
+        // backlog flood (returning to the foreground, a large command's
+        // output) arrives as MANY chunks, each hopping here as its own
+        // task; snapshotting per chunk meant a full SwiftUI/draw cycle
+        // per chunk and a visible top-to-bottom repaint crawl. The flush
+        // task enqueues behind every chunk task already queued, so one
+        // snapshot covers them all; a lone keystroke echo still flushes
+        // on the very next tick (no added latency).
+        guard !snapshotFlushScheduled else { return }
+        snapshotFlushScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.snapshotFlushScheduled = false
+            guard let engine = self.engine else { return }
+            self.snapshot = engine.snapshot()
+        }
     }
 
     private func didClose(_ error: String?) {

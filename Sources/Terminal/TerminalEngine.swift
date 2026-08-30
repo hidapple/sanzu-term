@@ -151,13 +151,80 @@ final class TerminalEngine {
     /// Whether the alternate screen is active — the mode full-screen
     /// programs (tmux, herdr, vim, …) switch to. Used as the "is this tab
     /// showing a plain shell prompt?" signal when deciding whether typing
-    /// an attach command into the session is safe.
+    /// an attach command into the session is safe, and to route scroll
+    /// gestures (the alternate screen has no scrollback).
     var isAlternateScreenActive: Bool {
         var screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY
         guard ghostty_terminal_get(
             terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen
         ) == GHOSTTY_SUCCESS else { return false }
         return screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+    }
+
+    /// DECCKM (cursor keys application mode): decides whether synthesized
+    /// arrow keys are ESC O A (application) or ESC [ A (normal).
+    /// `ghostty_mode_new(1, false)` = the GHOSTTY_MODE_DECCKM macro,
+    /// which being function-like does not import into Swift.
+    var isCursorKeysApplicationMode: Bool {
+        var enabled = false
+        guard ghostty_terminal_mode_get(
+            terminal, ghostty_mode_new(1, false), &enabled
+        ) == GHOSTTY_SUCCESS else { return false }
+        return enabled
+    }
+
+    // MARK: Viewport scrolling (scrollback)
+
+    /// Whether the viewport is pinned to the live bottom (active area).
+    /// True also when there is no scrollback at all.
+    var isViewportAtBottom: Bool {
+        var bar = GhosttyTerminalScrollbar()
+        guard ghostty_terminal_get(
+            terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar
+        ) == GHOSTTY_SUCCESS else { return true }
+        return bar.offset + bar.len >= bar.total
+    }
+
+    /// Scroll the viewport by rows (negative = up, toward older output).
+    /// No-op on the alternate screen (libghostty clamps to the active
+    /// area). Scrolling marks the moved rows dirty, so the incremental
+    /// row cache stays correct (verified against the C library).
+    func scrollViewport(byRows delta: Int) {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA
+        behavior.value.delta = delta
+        ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    /// Scroll the viewport to an absolute row offset from the top of the
+    /// scrollable area — the same row space as the snapshot's
+    /// `scrollOffset`, so the view's scroll position round-trips cleanly.
+    func scrollViewport(toRow row: Int) {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_ROW
+        behavior.value.row = max(0, row)
+        ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    /// Any of the xterm mouse tracking modes (9/1000/1002/1003) on —
+    /// scroll gestures should become wheel events, not local scrolling.
+    var isMouseTrackingActive: Bool {
+        for mode: UInt16 in [9, 1000, 1002, 1003] {
+            var enabled = false
+            if ghostty_terminal_mode_get(
+                terminal, ghostty_mode_new(mode, false), &enabled
+            ) == GHOSTTY_SUCCESS, enabled {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Snap the viewport back to the live output.
+    func scrollViewportToBottom() {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM
+        ghostty_terminal_scroll_viewport(terminal, behavior)
     }
 
     /// Resize the terminal grid. The primary screen reflows; libghostty
@@ -207,6 +274,36 @@ final class TerminalEngine {
             ghostty_mouse_encoder_setopt(
                 mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed)
             ghostty_mouse_event_set_action(mouseEvent, action)
+            var buf = [CChar](repeating: 0, count: 64)
+            var len = 0
+            guard ghostty_mouse_encoder_encode(
+                mouseEncoder, mouseEvent, &buf, buf.count, &len
+            ) == GHOSTTY_SUCCESS else { continue }
+            bytes.append(contentsOf: buf[0..<len].map { UInt8(bitPattern: $0) })
+        }
+        return bytes.isEmpty ? nil : bytes
+    }
+
+    /// Encode a scroll gesture as mouse wheel events (button 4 = wheel
+    /// up / 5 = wheel down, press-only per xterm convention), one per
+    /// row. Same nil contract as `encodeMouseClick`: nil when the remote
+    /// has not enabled mouse reporting.
+    func encodeMouseWheel(rows: Int, pixelX: Float, pixelY: Float) -> [UInt8]? {
+        guard mouseGeometryValid, rows != 0 else { return nil }
+        ghostty_mouse_encoder_setopt_from_terminal(mouseEncoder, terminal)
+        var anyPressed = false
+        ghostty_mouse_encoder_setopt(
+            mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed)
+        ghostty_mouse_event_set_button(
+            mouseEvent, rows > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE)
+        ghostty_mouse_event_set_action(mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS)
+        ghostty_mouse_event_set_position(
+            mouseEvent, GhosttyMousePosition(x: pixelX, y: pixelY))
+
+        var bytes: [UInt8] = []
+        // One wheel click per row, capped so a huge fling cannot flood
+        // the channel.
+        for _ in 0..<min(abs(rows), 30) {
             var buf = [CChar](repeating: 0, count: 64)
             var len = 0
             guard ghostty_mouse_encoder_encode(
@@ -284,6 +381,7 @@ final class TerminalEngine {
                 rowIndex += 1
                 continue
             }
+            snapshot.dirtyRows.insert(rowIndex)
             rowIndex += 1
 
             guard ghostty_render_state_row_get(
@@ -305,6 +403,15 @@ final class TerminalEngine {
         snapshot.cells = grid
         cachedRows = grid
         cachedCols = Int(cols)
+
+        var bar = GhosttyTerminalScrollbar()
+        if ghostty_terminal_get(
+            terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar
+        ) == GHOSTTY_SUCCESS {
+            snapshot.scrollTotal = Int(bar.total)
+            snapshot.scrollOffset = Int(bar.offset)
+        }
+        snapshot.wantsRemoteScroll = isAlternateScreenActive || isMouseTrackingActive
 
         var dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE
         ghostty_render_state_set(renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &dirty)

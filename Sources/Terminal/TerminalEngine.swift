@@ -173,6 +173,19 @@ final class TerminalEngine {
         return enabled
     }
 
+    /// Bracketed paste (mode 2004): the application wants pasted text
+    /// delimited by ESC[200~ … ESC[201~ so it can tell a paste from
+    /// typing (no auto-indent in editors, no line-by-line execution in
+    /// shells that support it). Interactive fish/zsh/bash 5.1+ and vim
+    /// all turn it on.
+    var isBracketedPasteMode: Bool {
+        var enabled = false
+        guard ghostty_terminal_mode_get(
+            terminal, ghostty_mode_new(2004, false), &enabled
+        ) == GHOSTTY_SUCCESS else { return false }
+        return enabled
+    }
+
     // MARK: Viewport scrolling (scrollback)
 
     /// Whether the viewport is pinned to the live bottom (active area).

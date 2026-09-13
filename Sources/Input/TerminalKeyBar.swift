@@ -1,11 +1,17 @@
 import UIKit
 
 /// Accessory bar above the software keyboard providing the terminal keys
-/// iOS keyboards lack: Esc, Tab, a sticky Ctrl, and arrows.
+/// iOS keyboards lack: Esc, Tab, a sticky Ctrl, arrows — and a paste key.
 ///
 /// Ctrl is sticky: tap it, then the next typed character is converted to
 /// its control byte (Ctrl+C = 0x03) by the grid view. The button stays
 /// highlighted while armed.
+///
+/// Paste is a system `UIPasteControl` (2026-09-13): the one kind of
+/// button iOS lets read the pasteboard without the "Allow Paste?"
+/// banner. It hands the clipboard to its `target` (the grid view) via
+/// `paste(itemProviders:)` and greys itself out while the pasteboard
+/// holds no text.
 final class TerminalKeyBar: UIInputView {
     /// Emits ready-to-send byte sequences (Esc, Tab, arrows).
     var onKey: ((String) -> Void)?
@@ -13,6 +19,7 @@ final class TerminalKeyBar: UIInputView {
     var onCtrlToggle: ((Bool) -> Void)?
 
     private let ctrlButton = UIButton(type: .system)
+    private let pasteControl: UIPasteControl
     private var allButtons: [UIButton] = []
 
     var isCtrlArmed: Bool = false {
@@ -30,13 +37,30 @@ final class TerminalKeyBar: UIInputView {
             for button in allButtons {
                 button.isEnabled = !isComposing
             }
+            // The paste control manages its own isEnabled (pasteboard
+            // contents), so composing is expressed without touching it.
+            pasteControl.isUserInteractionEnabled = !isComposing
+            pasteControl.alpha = isComposing ? 0.4 : 1
         }
     }
 
-    init() {
+    /// `pasteTarget` receives the pasteboard contents through
+    /// `paste(itemProviders:)` — the grid view.
+    init(pasteTarget: any UIPasteConfigurationSupporting) {
+        var pasteConfiguration = UIPasteControl.Configuration()
+        // Icon only: the control's label uses the system font and would
+        // not match the monospaced key captions anyway.
+        pasteConfiguration.displayMode = .iconOnly
+        pasteConfiguration.cornerStyle = .medium
+        pasteConfiguration.baseBackgroundColor = .secondarySystemFill
+        pasteConfiguration.baseForegroundColor = .label
+        pasteControl = UIPasteControl(configuration: pasteConfiguration)
+
         super.init(
             frame: CGRect(x: 0, y: 0, width: 0, height: 48),
             inputViewStyle: .keyboard)
+
+        pasteControl.target = pasteTarget
 
         let keys: [(String, String)] = [
             ("esc", "\u{1b}"),
@@ -71,7 +95,7 @@ final class TerminalKeyBar: UIInputView {
         }
 
         allButtons = buttons
-        let stack = UIStackView(arrangedSubviews: buttons)
+        let stack = UIStackView(arrangedSubviews: buttons + [pasteControl])
         stack.axis = .horizontal
         stack.spacing = 8
         stack.distribution = .fillEqually

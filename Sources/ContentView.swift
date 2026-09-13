@@ -58,16 +58,23 @@ struct ContentView: View {
         // over failures) — with splits, that is not always the focused
         // pane.
         .modifier(SessionAlerts(session: manager.activeTab?.alertSession))
-        // Dev-only (SANZU_DEV_AUTOSPLIT=1): split once as soon as the
-        // auto-connected session allows it — simctl cannot tap the
-        // strip's split button (same rationale as SANZU_DEV_AUTOFOCUS).
+        // Dev-only (SANZU_DEV_AUTOSPLIT=1 or =<ratio>): split once as soon
+        // as the auto-connected session allows it — simctl cannot tap the
+        // strip's split button (same rationale as SANZU_DEV_AUTOFOCUS). A
+        // ratio in (0, 1) then resizes the split as a divider drag would
+        // (simctl cannot drag either).
         .task {
-            guard ProcessInfo.processInfo.environment["SANZU_DEV_AUTOSPLIT"] == "1"
+            guard let raw = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOSPLIT"],
+                  let value = Double(raw), value > 0
             else { return }
             while !manager.canSplitActiveTab {
                 try? await Task.sleep(for: .milliseconds(200))
             }
             manager.splitActiveTab(axis: .horizontal)
+            if value < 1, let tab = manager.activeTab,
+               case .split(let id, _, _, _, _) = tab.root {
+                tab.setSplitRatio(value, of: id)
+            }
         }
         // Dev-only (SANZU_DEV_AUTOSCROLL=<rows>): scroll the focused
         // pane 10s after launch — simctl cannot inject pan gestures.
@@ -78,6 +85,28 @@ struct ContentView: View {
             else { return }
             try? await Task.sleep(for: .seconds(10))
             manager.activeTab?.focusedSession?.scroll(rows: rows, pixelX: 0, pixelY: 0)
+        }
+        // Dev-only (SANZU_DEV_AUTOTYPE=<text>): type into the focused pane
+        // 2s after it connects; a literal "\n" in the value becomes CR
+        // (so "sh\n" starts a shell without bracketed paste). simctl
+        // cannot type.
+        .task {
+            guard let text = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOTYPE"]
+            else { return }
+            await devWaitForFocusedPane(manager, seconds: 2)
+            manager.activeTab?.focusedSession?.send(
+                text.replacingOccurrences(of: "\\n", with: "\r"))
+        }
+        // Dev-only (SANZU_DEV_AUTOPASTE=<path>): paste that file's contents
+        // into the focused pane 4s after it connects, through the same
+        // path as Cmd+V / the key bar's paste key (bracketed-paste
+        // detection included). simctl cannot paste into the app either.
+        .task {
+            guard let path = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOPASTE"],
+                  let text = try? String(contentsOfFile: path, encoding: .utf8)
+            else { return }
+            await devWaitForFocusedPane(manager, seconds: 4)
+            manager.activeTab?.focusedSession?.paste(text)
         }
     }
 }
@@ -133,4 +162,14 @@ private struct SessionAlerts: ViewModifier {
                 Text(error)
             }
     }
+}
+
+/// Dev hooks: wait until the focused pane is connected, then settle for
+/// `seconds` more (a prompt takes a moment to appear).
+@MainActor
+private func devWaitForFocusedPane(_ manager: SessionManager, seconds: Int) async {
+    while manager.activeTab?.focusedSession?.state != .connected {
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+    try? await Task.sleep(for: .seconds(seconds))
 }

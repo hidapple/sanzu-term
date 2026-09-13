@@ -109,9 +109,10 @@ final class SessionManager {
     }
 
     /// Split the active tab's focused pane: a new session to the same
-    /// destination opens beside (.horizontal) or below (.vertical) it.
-    /// v1 opens a separate SSH connection per pane; multiplexing shell
-    /// channels over one connection can replace this without UI change.
+    /// destination opens beside (.horizontal) or below (.vertical) it,
+    /// as another shell channel on the source pane's SSH connection
+    /// (2026-09-13; v1 dialed a separate connection per pane). The
+    /// resolved config still travels along for the fallback dial.
     func splitActiveTab(axis: TerminalTabModel.SplitAxis) {
         guard canSplitActiveTab, let tab = activeTab,
               let source = tab.focusedSession, let config = source.currentConfig
@@ -120,7 +121,7 @@ final class SessionManager {
         session.title = source.title
         wire(session, in: tab)
         tab.split(source, adding: session, axis: axis)
-        session.connect(config: config)
+        session.connect(config: config, sharing: source.connection)
     }
 
     /// Disconnects every pane (if needed) and removes the tab. The last

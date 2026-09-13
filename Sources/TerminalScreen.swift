@@ -165,6 +165,7 @@ private struct PaneView: View {
                     snapshot: session.snapshot,
                     fontSize: fontSize,
                     onInput: { session.send($0) },
+                    onPaste: { session.paste($0) },
                     onGridSizeChange: { cols, rows, cellPx in
                         session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
                     },

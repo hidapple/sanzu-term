@@ -11,7 +11,7 @@ iPad向けのネイティブSSHクライアント(開発初期)。
 | VT(端末エミュレーション) | [libghostty-vt](https://libghostty.tip.ghostty.org/)(Ghosttyから抽出されたCライブラリ) | ✅ 組み込み済み |
 | 描画 | 自作(まずCoreText、将来Metal化)。libghostty-vtのrender state APIを使う | ✅ CoreText版 |
 | SSH | SwiftNIO SSH 0.15.0。パスワード / ed25519鍵認証、PTY+シェル。分割ペインは同一接続にシェルチャネルを多重化 | ✅ v1 |
-| 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする | 暫定(UIKeyInput) |
+| 入力・IME | `UITextInput` 自作実装。未確定文字列はローカルでオーバーレイ表示し、確定時にまとめて送信する方式。GhosttyのmacOS版 `NSTextInputClient` 実装を参考にする。貼り付けはCmd+V/キーバーのペーストキー(ブラケットペースト対応) | 暫定(UIKeyInput) |
 
 現状はSSH経由で実際にシェルが使えるところまで:接続フォーム(パスワード認証)または `SANZU_DEV_SSH` 環境変数のdev設定(ed25519鍵認証、`Sources/ContentView.swift` 参照)で接続し、リモートのシェルがそのまま描画される。`TerminalEngine` はlibghostty-vtの `write_pty` コールバック(DA1等のクエリ応答)をSSH送信に配線済みで、fishのような問い合わせの多いシェルもハングしない。キーボードは `UIKeyInput` の暫定実装(ASCIIと矢印キーのみ。IMEは未対応、本命の `UITextInput` 実装で置き換える)。ホスト鍵検証は未実装(accept-all、`SSHConnection.swift` にTODO)。
 

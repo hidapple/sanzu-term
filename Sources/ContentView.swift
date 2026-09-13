@@ -86,6 +86,28 @@ struct ContentView: View {
             try? await Task.sleep(for: .seconds(10))
             manager.activeTab?.focusedSession?.scroll(rows: rows, pixelX: 0, pixelY: 0)
         }
+        // Dev-only (SANZU_DEV_AUTOTYPE=<text>): type into the focused pane
+        // 2s after it connects; a literal "\n" in the value becomes CR
+        // (so "sh\n" starts a shell without bracketed paste). simctl
+        // cannot type.
+        .task {
+            guard let text = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOTYPE"]
+            else { return }
+            await devWaitForFocusedPane(manager, seconds: 2)
+            manager.activeTab?.focusedSession?.send(
+                text.replacingOccurrences(of: "\\n", with: "\r"))
+        }
+        // Dev-only (SANZU_DEV_AUTOPASTE=<path>): paste that file's contents
+        // into the focused pane 4s after it connects, through the same
+        // path as Cmd+V / the key bar's paste key (bracketed-paste
+        // detection included). simctl cannot paste into the app either.
+        .task {
+            guard let path = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOPASTE"],
+                  let text = try? String(contentsOfFile: path, encoding: .utf8)
+            else { return }
+            await devWaitForFocusedPane(manager, seconds: 4)
+            manager.activeTab?.focusedSession?.paste(text)
+        }
     }
 }
 
@@ -140,4 +162,14 @@ private struct SessionAlerts: ViewModifier {
                 Text(error)
             }
     }
+}
+
+/// Dev hooks: wait until the focused pane is connected, then settle for
+/// `seconds` more (a prompt takes a moment to appear).
+@MainActor
+private func devWaitForFocusedPane(_ manager: SessionManager, seconds: Int) async {
+    while manager.activeTab?.focusedSession?.state != .connected {
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+    try? await Task.sleep(for: .seconds(seconds))
 }

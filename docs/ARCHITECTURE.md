@@ -67,7 +67,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Rendering/TerminalGridView.swift` | CoreTextによるセルグリッド描画+入力の保存状態(preedit等) |
 | `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
-| `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印) |
+| `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印+ペースト=`UIPasteControl`) |
 | `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー。`SSHConnection`=認証済みトランスポート(接続・認証、シェルの多重化 `openShell`、execチャネル=単発コマンド実行、最後のシェルが閉じたら自動退場)+`SSHShell`=ペイン1つ分のシェルチャネル(PTY・双方向ストリーム・リサイズ・close) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
@@ -339,6 +339,40 @@ CoreText が自動でヒラギノ等に**フォールバック**してくれる(
   (確定送信すると、ユーザーが確定していない文字列が送られてしまうため)
 - ハードウェアキーボードの矢印/Esc/Tabは非変換中のみ `UIKeyCommand` で
   エスケープシーケンスに変換。`insertText` の `\n`→`\r` 変換も継続(PTYの改行はCR)
+
+**貼り付け(2026-09-13)**: iPadのクリップボード→リモート。入口は2つ、出口は1本
+(`TerminalGridUIView.deliverPaste` → `onPaste` → `TerminalSessionModel.paste`):
+
+- ハードウェアCmd+V: UIKitがEditメニューのPasteを first responder の
+  `paste(_:)`(`UIResponderStandardEditActions`)に配送する。`canPerformAction` で
+  `paste(_:)` を「ペーストボードに文字列があるとき」だけ許可する
+  (これが無いとCmd+Vは無反応。`UITextInput` 適合だけでは付かない)。
+  システム起点のペーストなので許可バナーは出ない
+- ソフトウェアキーボード: キーバー右端の **`UIPasteControl`**(iOS 16+の
+  システム部品。許可バナー無しでペーストボードを読める唯一の自前ボタン。
+  文字列が無いときは自動で非活性)。`target` はグリッドビューで、
+  `pasteConfiguration`(NSString受け入れ)+`paste(itemProviders:)` で受ける
+  (`NSItemProvider` から非同期に文字列を取り出しメインアクターへ戻す)
+- 長押しの編集メニュー(`UIEditMenuInteraction`)は**未実装**: 長押しは将来の
+  右クリック相当に取っておく。Cmd+Vとキーバーで両入力モードをカバーする
+- **ブラケットペースト**: `TerminalEngine.isBracketedPasteMode`(モード2004、
+  `ghostty_terminal_mode_get`)が真なら `ESC[200~` + 原文そのまま + `ESC[201~`。
+  vim の自動インデント崩れ、fish/zsh での複数行即実行を防ぐ(Ghosttyの
+  `completeClipboardPaste` と同じ方針)。偽なら打鍵と区別できないので
+  `\r\n`→`\r`、`\n`→`\r` に正規化して送る。どちらも `send` 経由なので
+  スクロールバック閲覧中なら最下部へスナップする
+- 貼り付けは変換中の preedit を**捨てる**(確定はしない。`resignFirstResponder`
+  と同じ理由)。スティッキーCtrlは貼り付けには適用しない(次の打鍵に残る)
+- 逆方向(ターミナル→クリップボード)はテキスト選択が前提で未着手。リモートが
+  OSC 52 でクリップボードに書く経路も未着手(§7)
+- 検証(2026-09-13、シミュレータ+隔離sshd、`SANZU_DEV_AUTOPASTE` で
+  `echo PASTE-ONE\necho PASTE-TWO\n` を貼る): ①fish(2004有効)→2行がコマンド
+  バッファに入るだけで実行されない ②`sh`(=bash 5.3、これも2004有効)→同様に
+  ハイライト付きで挿入のみ ③bashで `bind "set enable-bracketed-paste off"` して
+  から→1行ずつ実行され PASTE-ONE / PASTE-TWO が出力(LF→CR経路とモード判定の
+  切り替わりを確認)。キーバーのペーストキーはスクリーンショットで表示を確認。
+  **Cmd+V と UIPasteControl のタップ自体は手動/実機確認待ち**(simctlは
+  キー入力もタップも注入できない)
 
 **Ctrl修飾キー**(2系統):
 
@@ -684,7 +718,13 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
   ファーストレスポンダーになる(simctlはタップを注入できないため、
   ソフトウェアキーボード関連のCLI検証にはこれが必要。2026-08-11追加)。
   `SANZU_DEV_AUTOSPLIT=1` は接続後に自動でタブを1回横分割する
-  (分割ボタンもタップできないため。2026-08-23追加)。
+  (分割ボタンもタップできないため。2026-08-23追加)。`=0.3` のような比率を
+  渡すと分割後にその比率を書く(境界ドラッグの代役。2026-09-13追加)。
+  `SANZU_DEV_AUTOTYPE=<text>` は接続2秒後にフォーカスペインへ打鍵を送る
+  (`\n` はCRに変換。`'sh\nbind "set enable-bracketed-paste off"\n'` のように
+  複数コマンドも可)、`SANZU_DEV_AUTOPASTE=<path>` は接続4秒後にそのファイルの
+  中身を `TerminalSessionModel.paste` で貼り付ける(Cmd+V/キーバーと同じ経路。
+  simctlは打鍵も貼り付けも注入できないため。2026-09-13追加)。
   `SANZU_DEV_AUTOSCROLL=<行数>` は起動10秒後にフォーカスペインを
   スクロールする(パンジェスチャも注入できないため。正=過去方向。
   2026-08-30追加)。サーバー側から`/dev/ttysNNN`へ直接書けば
@@ -711,6 +751,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | ホーム画面 | 接続先の保存・一覧・タップ接続・編集(2026-08-11)。コンパクトな行(深紅のアイコンタイル+認証バッジ)。**カテゴリナビ化(2026-08-11)**: Connections / SSH Keys / Known Hosts / Settings を iOS18 sidebarAdaptable `TabView`(横タブ⇄縦サイドバーをトグルで切替)で切替え。接続先が増えても鍵・ホスト・設定が埋もれない(横タブ/縦タブ/ハイブリッドを比較 → 縦固定を経て横⇄縦切替に落ち着いた)。タイトル類は当面なし。設定は1カテゴリに格上げ(旧⚙シートは廃止) | **アプリ内タブ実装済み(2026-08-11)**。OSマルチウィンドウ経由の複数セッションも検証済み(同日、追加実装ゼロ)——タブ×ウィンドウの組み合わせで自由に多重化できる。残り: 接続先の並べ替え・検索、タブの並べ替え(ドラッグ)、ライセンス全文の同梱(App Store提出前に必須) |
 | ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |
 | 認証方式 | パスワード / ed25519鍵(**鍵管理UI実装済み・実機検証済み 2026-08-10**: アプリ内で生成した鍵で鍵認証専用サーバーへのログイン成功。アプリ内生成が主経路・ペーストインポート併設・秘密鍵はKeychain保存でエクスポート不可・複数鍵の名前付き管理)。認証失敗はフェーズ付きエラーで即時報告 | パスフレーズ付き鍵のインポート、RSA/ECDSA、keyboard-interactive(NIOSSH未対応)、Secure Enclave(P-256のみのため要検討)、「この鍵をサーバーに登録」ヘルパー(ssh-copy-id相当) |
+| クリップボード | **貼り付け実装済み(2026-09-13、§4.4)**: ハードウェアCmd+V(`paste(_:)`+`canPerformAction`)とキーバーの `UIPasteControl`。ブラケットペースト(モード2004)対応、非対応時はLF→CR正規化 | Cmd+V と UIPasteControl の手動/実機確認、ターミナル→クリップボード(テキスト選択が前提)、OSC 52(リモートからのクリップボード書き込み)、長押し編集メニュー |
 
 ## 7.5 設定化候補リスト(将来の設定画面に昇格させる判断)
 
@@ -724,6 +765,7 @@ OSの慣習とターミナルの慣習が衝突する場面では唯一の正解
 | Option as Meta | 未実装(=OS標準の記号入力のまま)。emacs/zshユーザー向けに設定化候補 |
 | キーバー構成 | esc/tab/ctrl/矢印固定。カスタマイズは設定化候補 |
 | タップでのキーボード再表示 | 表示中のタップは何もしない(将来カーソル移動・選択に割当予定) |
+| 複数行ペーストの確認 | 出さない。ブラケットペースト非対応のプログラムに改行入りを貼ると行ごとに実行される(端末の標準挙動)。Ghosttyの `clipboard-paste-protection` 相当の確認ダイアログは設定化候補 |
 
 ## 8. 検証の作法(このリポジトリでの開発の進め方メモ)
 

@@ -594,6 +594,38 @@ iOSキーボードに存在しないターミナル必須キー(Esc / Tab / Ctrl
 - ボタンのアクションは古い`#selector`ではなく `UIAction { }` クロージャで登録
   (UIKitの近代的スタイル)
 
+### paste(_:) と UIPasteControl — クリップボードからの貼り付け(2026-09-13)
+
+iOSの「ペースト」には2つの顔がある(`TerminalGridView.swift` の Paste ブロック):
+
+```swift
+override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(paste(_:)) { return UIPasteboard.general.hasStrings }
+    return super.canPerformAction(action, withSender: sender)
+}
+override func paste(_ sender: Any?) { /* UIPasteboard.general.string を送る */ }
+```
+
+- **`UIResponderStandardEditActions`**: `copy(_:)` / `paste(_:)` / `cut(_:)` … は
+  `UIResponder` に生えている標準アクション。ハードウェアのCmd+Vは、iPadの
+  メインメニュー(Edit > Paste)経由で first responder の `paste(_:)` を呼ぶ——
+  ただし `canPerformAction` が true を返すときだけ。実装しなければ何も起きない
+  (`UITextInput` に適合しても自動では付かない。UITextViewは自前で実装している)
+- **許可バナー**: iOS 16 以降、アプリが `UIPasteboard.general.string` を
+  プログラムから読むと「〜からペーストを許可しますか?」が出る。
+  例外は①システム起点のペースト(Cmd+V/編集メニューの処理の中で読む)と
+  ②`UIPasteControl`。`hasStrings` はバナー無しで問い合わせられる
+- **`UIPasteControl`**(iOS 16+): システム提供の「ペースト」ボタン。
+  `target`(`UIPasteConfigurationSupporting`。UIResponderなら何でもなれる)の
+  `pasteConfiguration` に合う内容があるときだけ活性になり、タップで
+  `target.paste(itemProviders:)` を呼ぶ。中身は `NSItemProvider` なので
+  `loadObject(ofClass: NSString.self)` で**非同期に**取り出し、メインアクターへ
+  戻してから使う。見た目は `UIPasteControl.Configuration`(displayMode /
+  cornerStyle / 色)で寄せられるがフォントは変えられない——キーバーでは
+  アイコンのみ表示にして他のキーと揃えた
+- `isEnabled` はシステムが管理する(ペーストボードの中身で決まる)ので、
+  IME変換中の無効化は `isUserInteractionEnabled` + `alpha` で表現している
+
 ### pressesBegan — ハードウェアキーの生イベント
 
 ```swift

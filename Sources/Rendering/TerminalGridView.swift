@@ -8,6 +8,9 @@ struct TerminalGridView: UIViewRepresentable {
     var fontSize: CGFloat = 14
     /// Called with bytes the user typed; nil disables input handling.
     var onInput: ((String) -> Void)?
+    /// Called with pasted text (Cmd+V, the key bar's paste key); the
+    /// receiver decides bracketing and newline translation.
+    var onPaste: ((String) -> Void)?
     /// Reports how many cells fit whenever the layout size changes:
     /// (cols, rows, cell size in device pixels).
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
@@ -33,6 +36,7 @@ struct TerminalGridView: UIViewRepresentable {
         view.snapshot = snapshot
         view.fontSize = fontSize
         view.onInput = onInput
+        view.onPaste = onPaste
         view.onGridSizeChange = onGridSizeChange
         view.onMouseTap = onMouseTap
         view.onFocus = onFocus
@@ -80,6 +84,7 @@ final class TerminalGridUIView: UIView {
     }
 
     var onInput: ((String) -> Void)?
+    var onPaste: ((String) -> Void)?
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
     var onMouseTap: ((Float, Float) -> Bool)?
     var onFocus: (() -> Void)?
@@ -167,6 +172,8 @@ final class TerminalGridUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // What the key bar's UIPasteControl may hand us (see Paste below).
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
         isOpaque = true
         contentMode = .redraw
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
@@ -253,13 +260,54 @@ final class TerminalGridUIView: UIView {
     var stickyCtrl = false
 
     private lazy var keyBar: TerminalKeyBar = {
-        let bar = TerminalKeyBar()
+        let bar = TerminalKeyBar(pasteTarget: self)
         bar.onKey = { [weak self] sequence in self?.onInput?(sequence) }
         bar.onCtrlToggle = { [weak self] armed in self?.stickyCtrl = armed }
         return bar
     }()
 
     override var inputAccessoryView: UIView? { keyBar }
+
+    // MARK: Paste (2026-09-13)
+
+    /// Edit-action gate. UIKit consults this before routing hardware
+    /// Cmd+V (the Edit menu's Paste) to `paste(_:)`; without it the
+    /// shortcut is a no-op on a custom text input view. Reading the
+    /// pasteboard inside such a system-initiated paste raises no
+    /// permission banner, and `hasStrings` never does.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            return onPaste != nil && UIPasteboard.general.hasStrings
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let text = UIPasteboard.general.string else { return }
+        deliverPaste(text)
+    }
+
+    /// `UIPasteControl` (the key bar's paste key) hands over item
+    /// providers; the string loads asynchronously off the main thread.
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard let provider = itemProviders.first(where: {
+            $0.canLoadObject(ofClass: NSString.self)
+        }) else { return }
+        _ = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            guard let string = object as? NSString else { return }
+            let text = string as String
+            Task { @MainActor in self?.deliverPaste(text) }
+        }
+    }
+
+    /// Pasting commits nothing typed: drop any composition (its overlay
+    /// would sit over the text the remote is about to echo — same
+    /// reasoning as resignFirstResponder) and hand the text to the
+    /// session, which decides bracketing and newline translation.
+    private func deliverPaste(_ text: String) {
+        preedit = nil
+        onPaste?(text)
+    }
 
     /// Consume the sticky Ctrl: convert one character to its control byte.
     /// Returns nil when the character has no control mapping.

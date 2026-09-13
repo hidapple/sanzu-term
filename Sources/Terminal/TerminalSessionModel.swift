@@ -588,6 +588,23 @@ final class TerminalSessionModel: Identifiable {
         shell?.send(text)
     }
 
+    /// Deliver pasted text (the iPad clipboard) to the remote, the way
+    /// desktop terminals do: with bracketed paste on (mode 2004) the
+    /// text goes verbatim between ESC[200~ and ESC[201~ so the
+    /// application knows it is a paste; otherwise the bytes are
+    /// indistinguishable from typing, so newlines become CR (a PTY
+    /// expects Enter as CR) and CRLF collapses to one CR.
+    func paste(_ text: String) {
+        guard state == .connected, let engine, !text.isEmpty else { return }
+        if engine.isBracketedPasteMode {
+            send("\u{1b}[200~" + text + "\u{1b}[201~")
+        } else {
+            send(text
+                .replacingOccurrences(of: "\r\n", with: "\r")
+                .replacingOccurrences(of: "\n", with: "\r"))
+        }
+    }
+
     /// Route a scroll gesture (positive rows = reveal older content).
     /// Mirrors what desktop terminals do with the wheel:
     /// 1. Remote mouse reporting on → wheel events (tmux `mouse on`,

@@ -652,6 +652,40 @@ addGestureRecognizer(scrollDriver.panGestureRecognizer)  // ← ここが肝
 将来、テキスト選択(ドラッグ)、フォントサイズ変更(ピンチ)
 を足すときは、それぞれのレコグナイザをここに追加していく。
 
+### DragGesture — SwiftUI側のドラッグ(分割の境界、2026-09-13)
+
+グリッド内のタッチは上のUIKitレコグナイザだが、ペイン間の境界はSwiftUIのビュー
+なのでSwiftUIのジェスチャで扱う(`Sources/TerminalScreen.swift` の `SplitPaneView`):
+
+```swift
+Color.clear
+    .frame(width: 16)                 // 1ptの線に重ねる透明なグラブ領域
+    .contentShape(Rectangle())        // 透明でもヒット判定を持たせる
+    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+        .onChanged { value in /* 開始時の比率 + 移動量 → tab.setSplitRatio */ }
+        .onEnded { _ in /* 開始時の比率を捨てる */ })
+    .onTapGesture(count: 2) { /* 50/50に戻す */ }
+```
+
+- **`coordinateSpace: .global`**: 既定の `.local` はビュー自身の座標系。ドラッグで
+  境界自体が動くと原点も動き、移動量が自分を追いかけてジッタになる。
+  画面座標で測れば、境界がどこへ動いても移動量=指の移動量
+- **開始時の値に足す**: `onChanged` の `translation` は「開始点からの累積」なので、
+  ドラッグ開始時の比率を `@State` に保存してそこに足す。最新の比率に足すと
+  二重加算で暴走する
+- **透明ビューのヒット判定**: `Color.clear` は `contentShape` を付けて初めてタッチを
+  受ける。グラブ領域は親(1ptの線)より広いが、SwiftUIは親の枠外でもヒット判定する
+  (`clipped()` しない限り)ので、線の両側8ptで掴める
+- **`zIndex(1)`**: HStack/VStackでは後の子が上に描かれ、ヒット判定も上が勝つ。
+  境界は1番目と2番目の間にあるので、そのままでは2番目のペインが境界の右/下半分の
+  タッチを奪う。`zIndex` で境界を兄弟の上に置く
+- **UIViewRepresentableの上のSwiftUIビュー**: グリッドはUIKitビューだが、その上に
+  置いたSwiftUIビュー(ペインの×ボタンも同じ)がタッチを先取りする。裏返すと
+  グラブ領域が広すぎると×ボタンのタップを飲み込む——16ptに抑えた理由
+  (×は境界から6pt内側に始まる)
+- simctlはドラッグを注入できない。比率の適用は `SANZU_DEV_AUTOSPLIT=<ratio>`
+  (分割後にその比率を直接書くdevフック)で確認し、ドラッグ自体は手動確認
+
 ## 8. その他、コードに出てくるiOS文脈の小物
 
 - **`UIFont` と `CTFont`** — 同じフォントオブジェクトの高レベル/低レベルの顔。

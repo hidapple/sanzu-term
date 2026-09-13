@@ -330,7 +330,11 @@ final class TerminalSessionModel: Identifiable {
     }
 
     @ObservationIgnored private var engine: TerminalEngine?
-    @ObservationIgnored private var connection: SSHConnection?
+    /// This pane's shell channel; nil unless connected.
+    @ObservationIgnored private var shell: SSHShell?
+    /// The transport the shell runs on: what a split reuses to open its
+    /// own shell, and what agent discovery runs `exec` over.
+    var connection: SSHConnection? { shell?.connection }
     @ObservationIgnored private let knownHosts = KnownHostsStore()
     /// Dev-only (SANZU_DEV_SSH): trust unknown hosts without prompting so
     /// CLI-driven simulator runs can connect unattended. Never bypasses a
@@ -350,7 +354,7 @@ final class TerminalSessionModel: Identifiable {
         engine.resize(
             cols: UInt16(cols), rows: UInt16(rows),
             cellWidthPx: UInt32(cellSizePx.width), cellHeightPx: UInt32(cellSizePx.height))
-        connection?.resize(cols: cols, rows: rows)
+        shell?.resize(cols: cols, rows: rows)
         snapshot = engine.snapshot()
     }
 
@@ -415,7 +419,12 @@ final class TerminalSessionModel: Identifiable {
     /// buffered output can never leak into a newer session.
     @ObservationIgnored private var connectGeneration = 0
 
-    func connect(config: SSHConnectionConfig) {
+    /// Start this pane's session. With `connection` given (a split from a
+    /// live pane), the shell opens on that existing transport — no TCP
+    /// dial, no re-authentication, no host-key prompt. Should the server
+    /// refuse another session or the transport be gone, the pane falls
+    /// back to dialing its own connection so the split still opens.
+    func connect(config: SSHConnectionConfig, sharing connection: SSHConnection? = nil) {
         guard state != .connecting, state != .connected else { return }
         currentConfig = config
         expectingDisconnect = false
@@ -431,7 +440,7 @@ final class TerminalSessionModel: Identifiable {
         // or it stalls waiting; fires synchronously inside feed, so the
         // connection is always set by the time responses can occur.
         engine.onResponse = { [weak self] bytes in
-            self?.connection?.send(bytes)
+            self?.shell?.send(bytes)
         }
         // Bell/title fire synchronously inside feed (main actor via
         // didReceive); generation-guarded like every attempt callback.
@@ -459,38 +468,56 @@ final class TerminalSessionModel: Identifiable {
         agents = []
         state = .connecting
 
-        Task {
-            do {
-                let connection = try await SSHConnection.connect(
-                    config: config,
-                    validateHostKey: { [weak self] candidate, decision in
-                        Task { @MainActor in
-                            guard let self, generation == self.connectGeneration else {
-                                decision(false)
-                                return
-                            }
-                            self.validate(candidate, config: config, decision: decision)
-                        }
-                    },
-                    onOutput: { [weak self] bytes in
-                        Task { @MainActor in
-                            guard let self, generation == self.connectGeneration else { return }
-                            self.didReceive(bytes)
-                        }
-                    },
-                    onClose: { [weak self] error in
-                        Task { @MainActor in
-                            guard let self, generation == self.connectGeneration else { return }
-                            self.didClose(error)
-                        }
-                    })
-                guard generation == self.connectGeneration else {
-                    // Cancelled while the handshake was in flight; the user
-                    // has already moved on — tear the late connection down.
-                    connection.disconnect()
+        let validateHostKey: HostKeyValidator = { [weak self] candidate, decision in
+            Task { @MainActor in
+                guard let self, generation == self.connectGeneration else {
+                    decision(false)
                     return
                 }
-                self.connection = connection
+                self.validate(candidate, config: config, decision: decision)
+            }
+        }
+        let onOutput: @Sendable ([UInt8]) -> Void = { [weak self] bytes in
+            Task { @MainActor in
+                guard let self, generation == self.connectGeneration else { return }
+                self.didReceive(bytes)
+            }
+        }
+        let onClose: @Sendable (String?) -> Void = { [weak self] error in
+            Task { @MainActor in
+                guard let self, generation == self.connectGeneration else { return }
+                self.didClose(error)
+            }
+        }
+        let sharedConnection = connection
+
+        Task {
+            do {
+                let shell: SSHShell
+                if let sharedConnection {
+                    do {
+                        shell = try await sharedConnection.openShell(
+                            cols: config.cols, rows: config.rows,
+                            onOutput: onOutput, onClose: onClose)
+                    } catch {
+                        NSLog("%@", "SANZU split: shared shell failed (\(error)); dialing a new connection")
+                        shell = try await SSHConnection.connect(
+                            config: config, validateHostKey: validateHostKey,
+                            onOutput: onOutput, onClose: onClose)
+                    }
+                } else {
+                    shell = try await SSHConnection.connect(
+                        config: config, validateHostKey: validateHostKey,
+                        onOutput: onOutput, onClose: onClose)
+                }
+                guard generation == self.connectGeneration else {
+                    // Cancelled while the handshake was in flight; the user
+                    // has already moved on — hang up the late shell (its
+                    // connection retires with it if nothing else is on it).
+                    shell.close()
+                    return
+                }
+                self.shell = shell
                 self.state = .connected
             } catch {
                 guard generation == self.connectGeneration else { return }
@@ -558,7 +585,7 @@ final class TerminalSessionModel: Identifiable {
             engine.scrollViewportToBottom()
             snapshot = engine.snapshot()
         }
-        connection?.send(text)
+        shell?.send(text)
     }
 
     /// Route a scroll gesture (positive rows = reveal older content).
@@ -572,7 +599,7 @@ final class TerminalSessionModel: Identifiable {
     func scroll(rows: Int, pixelX: Float, pixelY: Float) {
         guard state == .connected, let engine, rows != 0 else { return }
         if let bytes = engine.encodeMouseWheel(rows: rows, pixelX: pixelX, pixelY: pixelY) {
-            connection?.send(bytes)
+            shell?.send(bytes)
             return
         }
         if engine.isAlternateScreenActive {
@@ -580,7 +607,7 @@ final class TerminalSessionModel: Identifiable {
             let sequence = engine.isCursorKeysApplicationMode
                 ? (up ? "\u{1b}OA" : "\u{1b}OB")
                 : (up ? "\u{1b}[A" : "\u{1b}[B")
-            connection?.send(String(
+            shell?.send(String(
                 repeating: sequence, count: min(abs(rows), 30)))
             return
         }
@@ -603,10 +630,10 @@ final class TerminalSessionModel: Identifiable {
     /// cell size reported by `setGridSize`. Returns whether the remote
     /// consumed it; false means "plain terminal, keep local tap behavior".
     func sendMouseTap(pixelX: Float, pixelY: Float) -> Bool {
-        guard state == .connected, let engine, let connection,
+        guard state == .connected, let engine, let shell,
               let bytes = engine.encodeMouseClick(pixelX: pixelX, pixelY: pixelY)
         else { return false }
-        connection.send(bytes)
+        shell.send(bytes)
         return true
     }
 
@@ -624,8 +651,8 @@ final class TerminalSessionModel: Identifiable {
             return
         }
         expectingDisconnect = true
-        connection?.disconnect()
-        connection = nil
+        shell?.close()
+        shell = nil
         // State settles via didClose.
     }
 
@@ -658,7 +685,7 @@ final class TerminalSessionModel: Identifiable {
 
     private func didClose(_ error: String?) {
         guard state == .connected || state == .connecting else { return }
-        connection = nil
+        shell = nil
         if expectingDisconnect {
             expectingDisconnect = false
             state = .disconnected

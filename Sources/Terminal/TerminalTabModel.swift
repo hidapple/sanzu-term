@@ -24,7 +24,10 @@ final class TerminalTabModel: Identifiable {
     /// whole-tree swap is exactly one observable mutation per edit.
     indirect enum Node {
         case leaf(TerminalSessionModel)
-        case split(axis: SplitAxis, first: Node, second: Node)
+        /// `ratio` is the share of the split's length (minus the divider)
+        /// given to `first`; 0.5 is an even split. `id` lets the divider's
+        /// drag address this node inside the value tree.
+        case split(id: UUID, axis: SplitAxis, ratio: Double, first: Node, second: Node)
     }
 
     private(set) var root: Node
@@ -52,7 +55,7 @@ final class TerminalTabModel: Identifiable {
     private static func collect(_ node: Node) -> [TerminalSessionModel] {
         switch node {
         case .leaf(let session): [session]
-        case .split(_, let first, let second): collect(first) + collect(second)
+        case .split(_, _, _, let first, let second): collect(first) + collect(second)
         }
     }
 
@@ -113,8 +116,8 @@ final class TerminalTabModel: Identifiable {
 
     // MARK: Structural edits
 
-    /// Replace `target`'s leaf with a split of (target, newcomer). The
-    /// newcomer goes second, i.e. right of / below the target.
+    /// Replace `target`'s leaf with an even split of (target, newcomer).
+    /// The newcomer goes second, i.e. right of / below the target.
     func split(
         _ target: TerminalSessionModel,
         adding newcomer: TerminalSessionModel,
@@ -128,14 +131,36 @@ final class TerminalTabModel: Identifiable {
     ) -> Node {
         switch node {
         case .leaf(let session) where session.id == target:
-            .split(axis: axis, first: .leaf(session), second: .leaf(newcomer))
+            .split(id: UUID(), axis: axis, ratio: 0.5, first: .leaf(session), second: .leaf(newcomer))
         case .leaf:
             node
-        case .split(let nodeAxis, let first, let second):
+        case .split(let id, let nodeAxis, let ratio, let first, let second):
             .split(
-                axis: nodeAxis,
+                id: id, axis: nodeAxis, ratio: ratio,
                 first: splitting(first, target: target, newcomer: newcomer, axis: axis),
                 second: splitting(second, target: target, newcomer: newcomer, axis: axis))
+        }
+    }
+
+    /// Hard floor/ceiling on a split's ratio; the view applies the real
+    /// (pixel-based) minimum pane size on top of this.
+    static let ratioRange = 0.05...0.95
+
+    /// Resize a split (the divider drag). No-op for an unknown id.
+    func setSplitRatio(_ ratio: Double, of splitID: UUID) {
+        let clamped = min(max(ratio, Self.ratioRange.lowerBound), Self.ratioRange.upperBound)
+        root = Self.resizing(root, splitID: splitID, ratio: clamped)
+    }
+
+    private static func resizing(_ node: Node, splitID: UUID, ratio: Double) -> Node {
+        switch node {
+        case .leaf:
+            node
+        case .split(let id, let axis, let current, let first, let second):
+            .split(
+                id: id, axis: axis, ratio: id == splitID ? ratio : current,
+                first: resizing(first, splitID: splitID, ratio: ratio),
+                second: resizing(second, splitID: splitID, ratio: ratio))
         }
     }
 
@@ -155,12 +180,12 @@ final class TerminalTabModel: Identifiable {
         switch node {
         case .leaf(let session):
             return session.id == target ? nil : node
-        case .split(let axis, let first, let second):
+        case .split(let id, let axis, let ratio, let first, let second):
             switch (removing(first, target: target), removing(second, target: target)) {
             case (nil, let survivor?), (let survivor?, nil):
                 return survivor
             case (let first?, let second?):
-                return .split(axis: axis, first: first, second: second)
+                return .split(id: id, axis: axis, ratio: ratio, first: first, second: second)
             case (nil, nil):
                 // Unreachable: session ids are unique in the tree.
                 return nil

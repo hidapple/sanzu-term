@@ -63,12 +63,12 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Terminal/TerminalEngine.swift` | libghostty-vt のラッパー。バイト列を食わせ、画面状態をスナップショットとして読み出す。タップ→マウスシーケンス変換(mouse encoder)も担う |
 | `Sources/Terminal/TerminalSnapshot.swift` | 画面1枚分の不変な値型(セルグリッド+カーソル+デフォルト色) |
 | `Sources/Terminal/TerminalSessionModel.swift` | SSH ↔ エンジンのグルー。接続状態管理。`@MainActor` |
-| `Sources/Terminal/TerminalTabModel.swift` | タブ=ペインツリー(leaf=セッション / split=縦横分割)。配置とフォーカスだけを持つ |
+| `Sources/Terminal/TerminalTabModel.swift` | タブ=ペインツリー(leaf=セッション / split=id+縦横+比率)。配置(比率含む)とフォーカスだけを持つ |
 | `Sources/Rendering/TerminalGridView.swift` | CoreTextによるセルグリッド描画+入力の保存状態(preedit等) |
 | `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
 | `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印) |
-| `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー(接続・認証・PTY・双方向ストリーム+execチャネル=単発コマンド実行) |
+| `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー。`SSHConnection`=認証済みトランスポート(接続・認証、シェルの多重化 `openShell`、execチャネル=単発コマンド実行、最後のシェルが閉じたら自動退場)+`SSHShell`=ペイン1つ分のシェルチャネル(PTY・双方向ストリーム・リサイズ・close) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
 | `Sources/SSH/KeyStore.swift` | SSH鍵のKeychainストア(生成・インポート・一覧・削除、公開鍵導出) |
@@ -83,7 +83,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/TabStripView.swift` | タブストリップ(パネルトグル・チップ・+・分割ボタン・⚙=設定シート・閉じる確認・Cmd+T/W/D) |
 | `Sources/AgentPanelView.swift` | 左側のAgentパネル(1行=1 Agentプロセス。execチャネルでpsをポーリング検出、セッション見出し+ベル行、タップでタブ切替) |
 | `Sources/ContentView.swift` | ルート: タブストリップ+ページルーティング(接続開始〜接続中〜接続済=ターミナルページ / それ以外=ホーム)+セッション系アラート常設 |
-| `Sources/TerminalScreen.swift` | ターミナルページ(タブのペインツリーを再帰描画。ペインごとに接続中=スピナー+Cancel / 接続済=セルグリッド) |
+| `Sources/TerminalScreen.swift` | ターミナルページ(タブのペインツリーを再帰描画。splitは`GeometryReader`で比率配分+ドラッグ可能な境界。ペインごとに接続中=スピナー+Cancel / 接続済=セルグリッド) |
 | `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
 | `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
 
@@ -387,7 +387,7 @@ CoreText が自動でヒラギノ等に**フォールバック**してくれる(
   同じ通知に載るため、その高さぶんグリッドが縮み、キーバーがvim等のUIに
   重なる問題(旧⑤)も解消される見込み(実機で要確認)
 
-## 5. SSH層(SSHConnection)
+## 5. SSH層(SSHConnection / SSHShell)
 
 ### 5.1 SwiftNIO SSH の構造
 
@@ -396,14 +396,17 @@ SwiftNIO はイベントループ型のネットワークフレームワーク�
 
 ```
 TCP接続 (ClientBootstrap)
- └─ NIOSSHHandler          … SSHプロトコル本体(鍵交換・暗号化・認証)
-     └─ 子チャネル (session) … シェル1個ぶんの論理ストリーム
-         └─ ShellSessionHandler … 自作。PTY要求とデータ変換
+ └─ NIOSSHHandler          … SSHプロトコル本体(鍵交換・暗号化・認証)  = SSHConnection
+     ├─ 子チャネル (session) … シェル1個ぶんの論理ストリーム           = SSHShell(ペイン1つ)
+     │   └─ ShellSessionHandler … 自作。PTY要求とデータ変換
+     ├─ 子チャネル (session) … 分割ペインのシェル(同じ接続に多重化、§5.5)
+     └─ 子チャネル (exec)    … Agent検出の単発コマンド(使い捨て)
 ```
 
 SSHは1本のTCP接続の上に複数の「チャネル」を多重化できる設計
 (将来ポートフォワードやSFTPを足すときはチャネルを追加する)。
-シェルには session チャネルを1本使う。
+シェルはペインごとに session チャネル1本。分割ペインは `SSHConnection.openShell` で
+**同じ接続にチャネルを足す**(TCP再接続・再認証・ホスト鍵確認なし、2026-09-13、§5.5)。
 
 この多重化を実際に使っているのが **`exec(_:timeout:)`**(2026-08-18、Agent検出用):
 認証済みの同じ接続上に使い捨ての子チャネルをもう1本開き、シェル要求の代わりに
@@ -426,7 +429,7 @@ PTY(擬似端末)要求は「こちらは人間が使う端末です」という
 **リサイズの伝搬**: グリッドビューが `layoutSubviews` でセル数を計算し
 (同一サイズの再レイアウトは前回値ガードで報告しない)、
 `TerminalSessionModel.setGridSize` が①`ghostty_terminal_resize`(ローカルの
-画面状態をリフロー)と②`SSHConnection.resize`(`WindowChangeRequest` 送信)を行う。
+画面状態をリフロー)と②`SSHShell.resize`(`WindowChangeRequest` 送信)を行う。
 サーバーはPTYのサイズを変えてシェルにSIGWINCHを届け、vim等が再レイアウトする。
 接続時のPTYは80×24で始まり、最初のレイアウト報告で実サイズに合う。
 
@@ -477,6 +480,37 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
 (`begin_update` / `end_update`)に移行して、ロック保持時間を最小化する設計余地がある
 (render.h のコメント参照)。
 
+### 5.5 シェルの多重化と接続の寿命(2026-09-13)
+
+- `SSHConnection` はトランスポート(TCP+認証)だけを持ち、ペインが持つのは `SSHShell`
+  (session 子チャネル1本: `send` / `resize` / `close`)。`SSHConnection.connect` は
+  接続して最初のシェルを開き `SSHShell` を返す。`shell.connection` がトランスポートで、
+  `TerminalSessionModel.connection` はこれを公開する(Agent検出の `exec` と分割の共有元)
+- **分割は `openShell`**: `SessionManager.splitActiveTab` が分割元の `connection` を
+  `TerminalSessionModel.connect(config:sharing:)` に渡し、新ペインは同じ接続に
+  session チャネルをもう1本開く。ダイヤル・認証・ホスト鍵プロンプトが無いので分割は
+  一瞬。サーバーが拒否したとき(sshd `MaxSessions` 到達、トランスポート消滅)は
+  **新規接続にフォールバック**して分割自体は成立させる(そのため `config` は
+  解決済みauth込みで引き続き渡す。フォールバックは `NSLog("SANZU split: …")` に残る)
+- **寿命は参照カウント**: `openShells` を「チャネルを要求した瞬間から closeFuture まで」
+  で数え(失敗した要求も即デクリメント)、0になった時点で `tearDown`(トランスポート
+  close+EventLoopGroup終了。冪等)。ペインの×/`exit` はそのシェルのチャネルだけ閉じる
+  (サーバー側はそのシェルにSIGHUP)。開きかけの分割がカウントを先取りするので、
+  分割元が同時に閉じてもトランスポートは退場しない。カウントはトランスポートの
+  イベントループ上でだけ触る(グループは1スレッドなので子チャネルの closeFuture も
+  同じループ)
+- トランスポート死(ネットワーク断・サーバー終了)は全シェルの `onClose` に届き、
+  各ペインが独立に `.failed` / `.disconnected` へ遷移してタブから退場する
+- 認証失敗の検出は従来どおり「最初のチャネル生成の失敗」で行う。NIOSSH 0.15.0 は
+  ハンドシェイク完了を直接待つAPIを公開していないため、「接続だけ」を返す構造には
+  せず、最初のシェルを `connect` 内で開く
+- 検証(2026-09-13、シミュレータ+隔離sshd): 自動分割後に `lsof` でTCP接続は1本、
+  sshd の VERBOSE ログで `shell` セッション2本(id 0/1)と Agent検出の `command`
+  セッションが同じクライアントポートに乗ることを確認。サーバー側で片方のシェルを
+  `kill` → そのペインだけ退場し接続は維持(exec ポーリングも継続)。残りのシェルも
+  `kill` → sshd 側で "Closing connection"、`lsof` の ESTABLISHED が0になり、
+  タブはホームへ戻る(参照カウント0での `tearDown` が効いている)。
+
 ## 6. UI層(HomeView / ContentView / TerminalSessionModel)
 
 - `TerminalSessionModel` が状態機械: `disconnected → connecting → connected`、
@@ -523,9 +557,11 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
     タブあたり最大4ペイン)だが、モデル側は自由な入れ子に対応済み。
     ツリーは値型enum、セッションだけ参照型——構造編集は`root`の丸ごと差し替えで
     Observable発火が編集1回=1発火になる
-  - **ペイン=同じ接続先への別SSH接続**。分割元セッションが `currentConfig`
-    (解決済みauth込み)を保持し、新セッションはそれで`connect`する。
-    1本の接続にシェルチャネルを多重化する将来案はUI変更なしで差し替え可能
+  - **ペイン=同じ接続上の別シェルチャネル(2026-09-13。v1は別SSH接続だった)**:
+    分割元の `connection`(トランスポート)に `openShell` で session チャネルを足す
+    (§5.5)。分割元の `currentConfig`(解決済みauth込み)も一緒に渡し、サーバーが
+    追加セッションを拒否したときの新規接続フォールバックに使う。UIは無変更で
+    差し替えた(v1の設計メモどおり)
   - **フォーカスはfirst responderの鏡**: グリッドへのタップが`onFocus`コールバックで
     `focusedSessionID`に反映される(キーボードの行き先と分割ターゲットと
     フォーカス枠が常に一致)。分割直後は分割元がフォーカスを保持する
@@ -546,14 +582,23 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
     優先で対象ペインを選ぶ(分割ペインの接続失敗はフォーカス外で起きるため)。
     Agentパネルは**タブごとに接続済み先頭ペインを代表**にする(v1のペインは
     同一ホストなので、全ペインをポーリングすると同じAgentが二重に並ぶ)
-  - **レイアウトは等分割**: SwiftUIのHStack/VStackが貪欲な子2つに提案を等分する
-    性質をそのまま使う(1回の分割=50/50、入れ子はその半分をまた等分)。
-    ドラッグでの比率変更は後段
+  - **レイアウトは比率+ドラッグ境界(2026-09-13。v1はHStack/VStackの等分割)**:
+    split ノードが `id` と `ratio`(first側の取り分、分割直後は0.5)を持ち、
+    `SplitPaneView` が `GeometryReader` で軸方向の長さを `ratio : 1-ratio` に配分する
+    (境界の1ptは除く)。境界には16pt幅の透明なグラブ領域を重ね、
+    `DragGesture(coordinateSpace: .global)` の移動量を**ドラッグ開始時の比率**に足して
+    `setSplitRatio(_:of:)` に書く(ライブ更新。グリッドはセル境界を跨いだときだけ
+    サイズを再報告するので、リモートのリフローもセル単位で段階的)。
+    最小ペイン60pt、ダブルタップで50/50に戻す、ドラッグ中は境界がアクセント色。
+    グラブ領域は兄弟ペインの上に被さるので `zIndex(1)` が要る(IOS_GUIDE §7)。
+    ペインを閉じると親splitごと消えるので比率も自然に消える
   - キーボードの重なり計算(§4)は各グリッドが自分とキーボードの交差を測る方式
     なので、分割してもペインごとに正しく縮む(下段だけ縮み上段は無傷)
   - 検証(2026-08-23、シミュレータ+隔離sshd): 自動分割フックで横分割→
     左右ペインが独立プロンプト・フォーカス枠・チップ緑ドット・パネル1セクションを
-    スクリーンショット確認
+    スクリーンショット確認。(2026-09-13)`SANZU_DEV_AUTOSPLIT=0.3` で左30%の
+    レイアウトをスクリーンショット確認(simctlはドラッグを注入できないため、
+    フックが比率を直接書く)。**ドラッグ操作そのものは手動/実機確認待ち**
 - **エージェント運用UI(2026-08-16、herdr/cmuxに触発)**: AIエージェント
   (Claude Code等)を複数セッションで走らせるときの「どれが自分を待っているか」を
   可視化する。信号は§3.3の2コールバック:
@@ -660,7 +705,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | 画面サイズ | 可変対応済み。ビューサイズ→列・行数を計算し、libghostty resize+`WindowChangeRequest` でリモートに伝搬(サーバー側PTYの追従をstty sizeで実証済み)。80×24は接続直後の初期値のみ | 回転・Split View・キーボード出現時の実機確認 |
 | スクロールバック | v1実装済み(2026-08-30、§3.7)。スワイプ/トラックパッド2本指→マウストラッキング時はホイール送信・alt画面は矢印キー・プライマリはローカルviewportスクロール。入力で最下部へスナップ。シミュレータで履歴閲覧を検証済み | 慣性スクロール、スクロール位置インジケータ+最下部へ戻るボタン、ピンチでの履歴ジャンプ、実機での操作感確認 |
 | マウス対応 | タップ→クリック(press+release)実装済み(2026-08-22、§3.6)。リモートがマウストラッキング有効時のみ送信、無効時は従来のタップ動作 | スクロール(ボタン4/5をパンから)、ドラッグ(motion)、右クリック相当(長押し?)、モード無効時のタップでカーソル移動 |
-| タブ分割 | v1実装済み(2026-08-23、§6)。ツリーモデル+縦横2種の分割ボタン/Cmd+D(+Shift)+タップでフォーカス+50/50固定+ペイン=別接続、最大4ペイン。ペイン単独の×+Cmd+Shift+W追加(2026-08-29)。シミュレータで横分割・クリーン切断でのペイン自動退場・フォーカス外ペインの失敗アラートを検証済み | 境界ドラッグで比率変更、1接続へのチャネル多重化、分割の実機確認 |
+| タブ分割 | v1実装済み(2026-08-23、§6)。ツリーモデル+縦横2種の分割ボタン/Cmd+D(+Shift)+タップでフォーカス、最大4ペイン。ペイン単独の×+Cmd+Shift+W追加(2026-08-29)。**境界ドラッグで比率変更**(+ダブルタップで等分)と**1接続へのシェルチャネル多重化**(新規接続フォールバック付き)を実装(2026-09-13、§5.5/§6)。多重化はシミュレータ+隔離sshdでTCP1本・シェル2本・ペイン退場時の接続維持・最後のシェル終了での接続退場を確認、比率は `SANZU_DEV_AUTOSPLIT=0.3` で確認 | 境界ドラッグの手動/実機確認(グラブ幅16ptの掴みやすさ、×ボタンとの干渉)、分割の実機確認 |
 | 描画性能 | スナップショット構築は行dirtyで増分化済み(2026-08-18、キーストローク7ms→0.3ms)。描画側も差分化済み(2026-08-30、§3.5): 出力チャンク合流(200行フラッドで描画2回)+行帯の部分無効化+CTLineキャッシュ。フル描画6〜8ms(シミュレータDebug) | さらに必要ならMetal+グリフアトラスへ。TerminalSnapshot境界の下だけ差し替え。実機での復帰もっさり感の解消確認 |
 | UI磨き込み | 実機で発見済みの課題あり | ①(ステータスバー被り)は**接続中はタブストリップが上部を占めるため実質解消**(2026-08-11。ストリップ帯は複数タブまたは接続/接続中セッションがあるときのみ表示し、唯一の未接続ホームタブのときは`showsTabStrip`で帯ごと隠す——サイドバー+ホームの＋で足りるため) ②(キーボード表示で画面全体が上へずれてタブ・上部行・カーソルが見えなくなる)は**キーボードジオメトリの手動管理で解消**(2026-08-11。SwiftUI自動回避をオプトアウトし、グリッドが`keyboardWillChangeFrame`から重なり高さを引いて行数を報告——§4参照。シミュレータで再現→修正→スクリーンショット検証済み) ③(接続中にキャンセルできない)は**ターミナルページ化で解消**(2026-08-11。接続中ページにCancelボタン、`cancelConnect()`+世代カウンターで遅延コールバックを無効化) ④(接続タイムアウトが長い/無い)は**番犬タスクで解消**(2026-08-16。試行全体20秒・ホスト鍵プロンプト中は停止・TCPは明示10秒。黒穴サーバーで検証済み) ⑤(ハードウェアキーボード時にキーバーがvim等と重なる)は②の仕組みで**解消見込み**——キーバーの高さも同じ通知に載りグリッドが縮む。実機確認待ち。⑥(セッションを閉じるUI)はタブの×に統合済み。残りは②⑤の実機確認のみ |
 | ホーム画面 | 接続先の保存・一覧・タップ接続・編集(2026-08-11)。コンパクトな行(深紅のアイコンタイル+認証バッジ)。**カテゴリナビ化(2026-08-11)**: Connections / SSH Keys / Known Hosts / Settings を iOS18 sidebarAdaptable `TabView`(横タブ⇄縦サイドバーをトグルで切替)で切替え。接続先が増えても鍵・ホスト・設定が埋もれない(横タブ/縦タブ/ハイブリッドを比較 → 縦固定を経て横⇄縦切替に落ち着いた)。タイトル類は当面なし。設定は1カテゴリに格上げ(旧⚙シートは廃止) | **アプリ内タブ実装済み(2026-08-11)**。OSマルチウィンドウ経由の複数セッションも検証済み(同日、追加実装ゼロ)——タブ×ウィンドウの組み合わせで自由に多重化できる。残り: 接続先の並べ替え・検索、タブの並べ替え(ドラッグ)、ライセンス全文の同梱(App Store提出前に必須) |

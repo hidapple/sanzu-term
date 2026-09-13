@@ -58,16 +58,23 @@ struct ContentView: View {
         // over failures) — with splits, that is not always the focused
         // pane.
         .modifier(SessionAlerts(session: manager.activeTab?.alertSession))
-        // Dev-only (SANZU_DEV_AUTOSPLIT=1): split once as soon as the
-        // auto-connected session allows it — simctl cannot tap the
-        // strip's split button (same rationale as SANZU_DEV_AUTOFOCUS).
+        // Dev-only (SANZU_DEV_AUTOSPLIT=1 or =<ratio>): split once as soon
+        // as the auto-connected session allows it — simctl cannot tap the
+        // strip's split button (same rationale as SANZU_DEV_AUTOFOCUS). A
+        // ratio in (0, 1) then resizes the split as a divider drag would
+        // (simctl cannot drag either).
         .task {
-            guard ProcessInfo.processInfo.environment["SANZU_DEV_AUTOSPLIT"] == "1"
+            guard let raw = ProcessInfo.processInfo.environment["SANZU_DEV_AUTOSPLIT"],
+                  let value = Double(raw), value > 0
             else { return }
             while !manager.canSplitActiveTab {
                 try? await Task.sleep(for: .milliseconds(200))
             }
             manager.splitActiveTab(axis: .horizontal)
+            if value < 1, let tab = manager.activeTab,
+               case .split(let id, _, _, _, _) = tab.root {
+                tab.setSplitRatio(value, of: id)
+            }
         }
         // Dev-only (SANZU_DEV_AUTOSCROLL=<rows>): scroll the focused
         // pane 10s after launch — simctl cannot inject pan gestures.

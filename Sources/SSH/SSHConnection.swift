@@ -52,7 +52,11 @@ struct SSHConnectError: Error, CustomStringConvertible {
     }
 }
 
-/// One SSH session running a remote shell on a PTY.
+/// One authenticated SSH transport (TCP + key exchange + auth), shared by
+/// every shell opened on it. A pane holds an `SSHShell`; sibling panes
+/// of a split reuse the connection (`openShell`) instead of dialing and
+/// authenticating again. The connection tears itself down when its last
+/// shell closes — a connection with no shell has no user.
 ///
 /// Owns the NIO event loop; `onOutput`/`onClose` fire on NIO threads, so
 /// consumers must hop to their own actor/queue. `send` may be called from
@@ -60,15 +64,18 @@ struct SSHConnectError: Error, CustomStringConvertible {
 final class SSHConnection: @unchecked Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let transport: Channel // TCP+SSH transport (child channels hang off it)
-    private let channel: Channel // child session channel carrying shell IO
+    /// Shell channels open (or opening) on this transport. Touched only
+    /// on the transport's event loop.
+    private var openShells = 0
+    private var tornDown = false
 
-    private init(group: MultiThreadedEventLoopGroup, transport: Channel, channel: Channel) {
+    private init(group: MultiThreadedEventLoopGroup, transport: Channel) {
         self.group = group
         self.transport = transport
-        self.channel = channel
     }
 
-    /// Connect, authenticate, and start a shell on a PTY.
+    /// Connect, authenticate, and start a shell on a PTY. Returns the
+    /// shell; its `connection` is the transport to open more shells on.
     ///
     /// `validateHostKey` decides whether the server's host key is trusted
     /// (TOFU check + user prompt live in the app layer).
@@ -77,7 +84,7 @@ final class SSHConnection: @unchecked Sendable {
         validateHostKey: @escaping HostKeyValidator,
         onOutput: @escaping @Sendable ([UInt8]) -> Void,
         onClose: @escaping @Sendable (String?) -> Void
-    ) async throws -> SSHConnection {
+    ) async throws -> SSHShell {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {
             let clientConfig = SSHClientConfiguration(
@@ -118,55 +125,136 @@ final class SSHConnection: @unchecked Sendable {
                     underlying: error)
             }
 
-            let child: Channel
+            let connection = SSHConnection(group: group, transport: transport)
             do {
-                child = try await createShellChannel(
-                    transport: transport, config: config,
+                return try await connection.openShell(
+                    cols: config.cols, rows: config.rows,
                     onOutput: onOutput, onClose: onClose)
             } catch {
                 let peer = transport.remoteAddress.map(String.init(describing:)) ?? "unknown peer"
-                // The channel-creation error is usually a generic "channel
-                // closed"; the recorded transport error (e.g. auth failure)
-                // is the story worth telling.
+                // The failed open already retired the transport (shell
+                // count back to zero). The channel-creation error is
+                // usually a generic "channel closed"; the recorded
+                // transport error (e.g. auth failure) is the story worth
+                // telling.
                 throw SSHConnectError(
                     phase: .sshSession(peer: peer),
                     underlying: firstError.withLockedValue { $0 } ?? error)
             }
-
-            // Transport dying (network drop, server exit) must also report
-            // closure; the child channel usually closes first and wins.
-            transport.closeFuture.whenComplete { _ in onClose(nil) }
-
-            return SSHConnection(group: group, transport: transport, channel: child)
         } catch {
+            // Nothing else owns the group before the first shell exists
+            // (tearDown's shutdown, if it ran, tolerates a second call).
             try? await group.shutdownGracefully()
             throw error
         }
     }
 
-    private static func createShellChannel(
-        transport: Channel,
-        config: SSHConnectionConfig,
+    /// Open an interactive shell (PTY + shell request) on this
+    /// connection. For a split pane this is the whole story: no TCP
+    /// dial, no re-authentication, no host-key prompt. Fails, rather
+    /// than hangs, when the server refuses another session (sshd
+    /// `MaxSessions`) or the transport is already gone, so the caller
+    /// can fall back to a fresh connection.
+    func openShell(
+        cols: Int, rows: Int,
         onOutput: @escaping @Sendable ([UInt8]) -> Void,
         onClose: @escaping @Sendable (String?) -> Void
-    ) async throws -> Channel {
+    ) async throws -> SSHShell {
         let handler = try await transport.pipeline
             .handler(type: NIOSSHHandler.self).get()
 
         let promise = transport.eventLoop.makePromise(of: Channel.self)
         // createChannel is only safe on the transport's event loop.
         transport.eventLoop.execute {
+            // A shell counts from the moment it is requested until its
+            // channel closes (or the request fails), so the transport
+            // cannot retire underneath a split that is still opening.
+            self.openShells += 1
             handler.createChannel(promise) { child, _ in
                 child.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                     .flatMap {
                         child.pipeline.addHandlers([
                             ShellSessionHandler(
-                                config: config, onOutput: onOutput, onClose: onClose)
+                                cols: cols, rows: rows,
+                                onOutput: onOutput, onClose: onClose)
+                        ])
+                    }
+            }
+            promise.futureResult.whenComplete { result in
+                switch result {
+                case .success(let child):
+                    child.closeFuture.whenComplete { _ in self.shellDidClose() }
+                case .failure:
+                    self.shellDidClose()
+                }
+            }
+        }
+        let child = try await promise.futureResult.get()
+
+        // Transport dying (network drop, server exit) must also report
+        // closure; the child channel usually closes first and wins.
+        transport.closeFuture.whenComplete { _ in onClose(nil) }
+
+        return SSHShell(connection: self, channel: child)
+    }
+
+    /// Transport-loop only: the last shell closing retires the transport.
+    private func shellDidClose() {
+        openShells -= 1
+        if openShells == 0 { tearDown() }
+    }
+
+    /// Transport-loop only. Idempotent: reached from the shell count and
+    /// (defensively) from a failed first open.
+    private func tearDown() {
+        guard !tornDown else { return }
+        tornDown = true
+        transport.close(promise: nil)
+        let group = self.group
+        Task.detached { try? await group.shutdownGracefully() }
+    }
+
+    /// Run a command on the server over a fresh exec child channel of the
+    /// SAME authenticated connection (no new TCP/auth) and return its
+    /// stdout. Used by agent discovery (`ps` polling); the interactive
+    /// shell channel is untouched. The timeout closes the child channel,
+    /// resolving with whatever arrived.
+    func exec(_ command: String, timeout: TimeAmount = .seconds(10)) async throws -> String {
+        let handler = try await transport.pipeline
+            .handler(type: NIOSSHHandler.self).get()
+        let promise = transport.eventLoop.makePromise(of: String.self)
+        let childPromise = transport.eventLoop.makePromise(of: Channel.self)
+        transport.eventLoop.execute {
+            handler.createChannel(childPromise) { child, _ in
+                child.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                    .flatMap {
+                        child.pipeline.addHandlers([
+                            ExecCollectorHandler(command: command, promise: promise)
                         ])
                     }
             }
         }
+        // Watchdog: a stuck command must not leak the child channel.
+        let watchdog = transport.eventLoop.scheduleTask(in: timeout) {
+            childPromise.futureResult.whenSuccess { $0.close(promise: nil) }
+        }
+        childPromise.futureResult.whenFailure { promise.fail($0) }
+        defer { watchdog.cancel() }
         return try await promise.futureResult.get()
+    }
+}
+
+/// One interactive shell — a session child channel with a PTY — on a
+/// shared `SSHConnection`. A pane holds exactly one. Closing it closes
+/// only this channel (the server hangs up that shell); the connection
+/// retires itself once no shell is left on it.
+final class SSHShell: @unchecked Sendable {
+    let connection: SSHConnection
+    private let channel: Channel
+
+    fileprivate init(connection: SSHConnection, channel: Channel) {
+        self.connection = connection
+        self.channel = channel
     }
 
     /// Send input bytes (keystrokes) to the remote shell.
@@ -199,41 +287,10 @@ final class SSHConnection: @unchecked Sendable {
         }
     }
 
-    func disconnect() {
-        let group = self.group
+    func close() {
         channel.eventLoop.execute { [channel] in
             channel.close(promise: nil)
         }
-        Task.detached { try? await group.shutdownGracefully() }
-    }
-
-    /// Run a command on the server over a fresh exec child channel of the
-    /// SAME authenticated connection (no new TCP/auth) and return its
-    /// stdout. Used by agent discovery (`ps` polling); the interactive
-    /// shell channel is untouched. The timeout closes the child channel,
-    /// resolving with whatever arrived.
-    func exec(_ command: String, timeout: TimeAmount = .seconds(10)) async throws -> String {
-        let handler = try await transport.pipeline
-            .handler(type: NIOSSHHandler.self).get()
-        let promise = transport.eventLoop.makePromise(of: String.self)
-        let childPromise = transport.eventLoop.makePromise(of: Channel.self)
-        transport.eventLoop.execute {
-            handler.createChannel(childPromise) { child, _ in
-                child.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-                    .flatMap {
-                        child.pipeline.addHandlers([
-                            ExecCollectorHandler(command: command, promise: promise)
-                        ])
-                    }
-            }
-        }
-        // Watchdog: a stuck command must not leak the child channel.
-        let watchdog = transport.eventLoop.scheduleTask(in: timeout) {
-            childPromise.futureResult.whenSuccess { $0.close(promise: nil) }
-        }
-        childPromise.futureResult.whenFailure { promise.fail($0) }
-        defer { watchdog.cancel() }
-        return try await promise.futureResult.get()
     }
 }
 
@@ -308,17 +365,19 @@ private final class TransportErrorHandler: ChannelInboundHandler {
 private final class ShellSessionHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
 
-    private let config: SSHConnectionConfig
+    private let cols: Int
+    private let rows: Int
     private let onOutput: @Sendable ([UInt8]) -> Void
     private let onClose: @Sendable (String?) -> Void
     private var reportedError: String?
 
     init(
-        config: SSHConnectionConfig,
+        cols: Int, rows: Int,
         onOutput: @escaping @Sendable ([UInt8]) -> Void,
         onClose: @escaping @Sendable (String?) -> Void
     ) {
-        self.config = config
+        self.cols = cols
+        self.rows = rows
         self.onOutput = onOutput
         self.onClose = onClose
     }
@@ -327,8 +386,8 @@ private final class ShellSessionHandler: ChannelInboundHandler {
         let pty = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: false,
             term: "xterm-256color",
-            terminalCharacterWidth: config.cols,
-            terminalRowHeight: config.rows,
+            terminalCharacterWidth: cols,
+            terminalRowHeight: rows,
             terminalPixelWidth: 0,
             terminalPixelHeight: 0,
             terminalModes: SSHTerminalModes([:]))

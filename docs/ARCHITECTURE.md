@@ -67,7 +67,8 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/Rendering/TerminalGridView.swift` | CoreTextによるセルグリッド描画+入力の保存状態(preedit等) |
 | `Sources/Input/TerminalGridUIView+TextInput.swift` | `UITextInput` 適合(IME統合の本体) |
 | `Sources/Input/TerminalTextModel.swift` | UITextPosition/Range等のテキストモデル小物 |
-| `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(Esc/Tab/Ctrl/矢印+ペースト=`UIPasteControl`) |
+| `Sources/Input/TerminalKeyBar.swift` | ソフトウェアキーボード上のキーバー(左=固定幅の組み込みキー Esc/Tab/Ctrl/矢印+ペースト=`UIPasteControl`、右=横スクロールするカスタムキー帯+末尾の＋キー。カスタムキーは長押しでEdit/Delete) |
+| `Sources/Input/CustomKeyStore.swift` | カスタムキー(`CustomKey`=ラベル/送信テキスト/Enter付与)のJSONストア。`@Observable` な共有インスタンス `CustomKeyStore.shared` が設定エディタとキーバーの単一の真実 |
 | `Sources/SSH/SSHConnection.swift` | SwiftNIO SSH のラッパー。`SSHConnection`=認証済みトランスポート(接続・認証、シェルの多重化 `openShell`、execチャネル=単発コマンド実行、最後のシェルが閉じたら自動退場)+`SSHShell`=ペイン1つ分のシェルチャネル(PTY・双方向ストリーム・リサイズ・close) |
 | `Sources/SSH/OpenSSHPrivateKey.swift` | OpenSSH形式 ed25519 秘密鍵のパーサ |
 | `Sources/SSH/KnownHostsStore.swift` | TOFUの信頼ストア+指紋計算(`HostKeyCandidate`) |
@@ -76,8 +77,9 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/SSH/AppSupport.swift` | 非秘密JSONストア(接続先・known_hosts)の保存先パスと原子的書き込みヘルパー |
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
 | `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
-| `Sources/HomeView.swift` | ホーム画面(iOS18 sidebarAdaptable `TabView`=横タブ⇄縦サイドバー切替: Connections/SSH Keys/Known Hosts/Settings)+TOFU/エラーアラート・接続編集シート・dev自動接続 |
-| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / About / Licenses)。ホームの1カテゴリ+ストリップ⚙からのシート(`isSheet`)の二形態 |
+| `Sources/HomeView.swift` | ホーム画面(iOS18 sidebarAdaptable `TabView`=横タブ⇄縦サイドバー切替: Connections/Custom Keys/SSH Keys/Known Hosts/Settings)+TOFU/エラーアラート・接続編集シート・dev自動接続 |
+| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / Agentパネル / About / Licenses)。ホームの1カテゴリ+ストリップ⚙からのシート(`isSheet`)の二形態 |
+| `Sources/CustomKeysView.swift` | ホームの Custom Keys カテゴリ(一覧=バーの並び順。並べ替え・スワイプ削除・タップ編集・＋追加)+編集シート `CustomKeyEditor`(バーの＋/長押しからも表示)。コマンド欄は smart quotes を切った `UITextField` ラッパー(`CommandField`) |
 | `Sources/Theme.swift` | アプリのアクセントカラー(深紅、2026-08-11のデザイン検討で決定) |
 | `Sources/SessionManager.swift` | ウィンドウ内のタブ管理(`[TerminalTabModel]`+アクティブタブ)+分割・ペイン除去の配線 |
 | `Sources/TabStripView.swift` | タブストリップ(パネルトグル・チップ・+・分割ボタン・⚙=設定シート・閉じる確認・Cmd+T/W/D) |
@@ -388,6 +390,27 @@ CoreText が自動でヒラギノ等に**フォールバック**してくれる(
   **IME変換中はバー全体を非活性化**する: 矢印/EscはIMEの仕事だが
   iOSにはバーからIMEへキーイベントを送る手段が無く、リモートへ直接
   送っても意味を成さないため(実機フィードバックで発見 2026-08-09)
+- **カスタムキー(2026-09-23/24)**: 「よく打つコマンド」を同じバーの矢印/ペーストの
+  右に並べる。`CustomKey` はラベル・送信テキスト・Enter付与の3項目で、Enterは端末の
+  慣習どおり **CR**(`paste` のLF→CR変換と同じ理由)。組み込みキーは左端の
+  **固定幅グループ**(56pt×8)で位置が動かず、細い区切り線の右は**横スクロール帯**で、
+  カスタムキーがキャプション幅で並び(何個でも入る。長いラベルは200ptで省略)、
+  末尾に常に**＋キー**が付く。0個でも帯と＋は出るのでバーの形は変わらず、
+  高さも不変なのでキーボードジオメトリ管理には影響しない。
+  **バー上で完結する管理**: ＋で新規、カスタムキーの**長押し**でEdit/Delete
+  (`UIButton.menu`)。バーは `CustomKeyAction`(add/edit/delete)を報告するだけで、
+  `PaneView` がエディタシート(`CustomKeyEditor`)を出すかストアを更新する。
+  並べ替えを含む一覧はホームの **Custom Keys カテゴリ**(`CustomKeysView`)。
+  データは `CustomKeyStore.shared`(`@Observable`。JSONは
+  Application Support/SanzuTerm/custom-keys.json)→ `PaneView` がbodyで読む →
+  `TerminalGridView.customKeys` → `TerminalKeyBar.customKeys` の一方通行で流れ、
+  保存した瞬間にバーが組み直る。IME変換中の非活性化はカスタムキーにも同様に効く
+  (＋は何も送らないので活性のまま)。**設計判断**: 「Ctrl等も含めて右サイドパネルに
+  まとめる」案は、最頻出のEsc/Ctrl/矢印がソフトキーボードの指の位置から遠ざかるため
+  見送り、下バーへの統合を選んだ。当初は0個のとき組み込みキーが全幅を使う2状態
+  レイアウトだったが「有無で見た目が変わらず、無いときは追加できる」方が良いという
+  フィードバックで＋キー常設に変更(2026-09-24)。編集の入口も設定の中ではなく
+  ホームの1カテゴリに置いた(同日)。組み込みキーの取捨選択は §7.5 の設定化候補
 
 **キーボードのジオメトリ管理(2026-08-11、旧§7課題②を解消)**:
 
@@ -740,7 +763,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | 項目 | 現状 | 方針 |
 |---|---|---|
 | IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、音声入力、preeditの右端折り返し |
-| Ctrl修飾キー | 実装済み: ハードウェア(pressesBegan)+ソフトウェア(キーバーのスティッキーCtrl)。Esc/Tab/矢印もキーバーに搭載 | 対話的な動作確認、Option-as-Meta(Alt+キー→ESCプレフィックス) |
+| Ctrl修飾キー | 実装済み: ハードウェア(pressesBegan)+ソフトウェア(キーバーのスティッキーCtrl)。Esc/Tab/矢印もキーバーに搭載。ユーザー定義のカスタムキー(コマンド1発。2026-09-23/24)も同バーの右側に追加済み。バー上の＋/長押しとホームの Custom Keys カテゴリで管理 | 対話的な動作確認、Option-as-Meta(Alt+キー→ESCプレフィックス) |
 | ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09) | known_hosts管理UI(記録の閲覧・削除)、鍵ローテーション時のUX |
 | 画面サイズ | 可変対応済み。ビューサイズ→列・行数を計算し、libghostty resize+`WindowChangeRequest` でリモートに伝搬(サーバー側PTYの追従をstty sizeで実証済み)。80×24は接続直後の初期値のみ | 回転・Split View・キーボード出現時の実機確認 |
 | スクロールバック | v1実装済み(2026-08-30、§3.7)。スワイプ/トラックパッド2本指→マウストラッキング時はホイール送信・alt画面は矢印キー・プライマリはローカルviewportスクロール。入力で最下部へスナップ。シミュレータで履歴閲覧を検証済み | 慣性スクロール、スクロール位置インジケータ+最下部へ戻るボタン、ピンチでの履歴ジャンプ、実機での操作感確認 |
@@ -748,7 +771,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 | タブ分割 | v1実装済み(2026-08-23、§6)。ツリーモデル+縦横2種の分割ボタン/Cmd+D(+Shift)+タップでフォーカス、最大4ペイン。ペイン単独の×+Cmd+Shift+W追加(2026-08-29)。**境界ドラッグで比率変更**(+ダブルタップで等分)と**1接続へのシェルチャネル多重化**(新規接続フォールバック付き)を実装(2026-09-13、§5.5/§6)。多重化はシミュレータ+隔離sshdでTCP1本・シェル2本・ペイン退場時の接続維持・最後のシェル終了での接続退場を確認、比率は `SANZU_DEV_AUTOSPLIT=0.3` で確認 | 境界ドラッグの手動/実機確認(グラブ幅16ptの掴みやすさ、×ボタンとの干渉)、分割の実機確認 |
 | 描画性能 | スナップショット構築は行dirtyで増分化済み(2026-08-18、キーストローク7ms→0.3ms)。描画側も差分化済み(2026-08-30、§3.5): 出力チャンク合流(200行フラッドで描画2回)+行帯の部分無効化+CTLineキャッシュ。フル描画6〜8ms(シミュレータDebug) | さらに必要ならMetal+グリフアトラスへ。TerminalSnapshot境界の下だけ差し替え。実機での復帰もっさり感の解消確認 |
 | UI磨き込み | 実機で発見済みの課題あり | ①(ステータスバー被り)は**接続中はタブストリップが上部を占めるため実質解消**(2026-08-11。ストリップ帯は複数タブまたは接続/接続中セッションがあるときのみ表示し、唯一の未接続ホームタブのときは`showsTabStrip`で帯ごと隠す——サイドバー+ホームの＋で足りるため) ②(キーボード表示で画面全体が上へずれてタブ・上部行・カーソルが見えなくなる)は**キーボードジオメトリの手動管理で解消**(2026-08-11。SwiftUI自動回避をオプトアウトし、グリッドが`keyboardWillChangeFrame`から重なり高さを引いて行数を報告——§4参照。シミュレータで再現→修正→スクリーンショット検証済み) ③(接続中にキャンセルできない)は**ターミナルページ化で解消**(2026-08-11。接続中ページにCancelボタン、`cancelConnect()`+世代カウンターで遅延コールバックを無効化) ④(接続タイムアウトが長い/無い)は**番犬タスクで解消**(2026-08-16。試行全体20秒・ホスト鍵プロンプト中は停止・TCPは明示10秒。黒穴サーバーで検証済み) ⑤(ハードウェアキーボード時にキーバーがvim等と重なる)は②の仕組みで**解消見込み**——キーバーの高さも同じ通知に載りグリッドが縮む。実機確認待ち。⑥(セッションを閉じるUI)はタブの×に統合済み。残りは②⑤の実機確認のみ |
-| ホーム画面 | 接続先の保存・一覧・タップ接続・編集(2026-08-11)。コンパクトな行(深紅のアイコンタイル+認証バッジ)。**カテゴリナビ化(2026-08-11)**: Connections / SSH Keys / Known Hosts / Settings を iOS18 sidebarAdaptable `TabView`(横タブ⇄縦サイドバーをトグルで切替)で切替え。接続先が増えても鍵・ホスト・設定が埋もれない(横タブ/縦タブ/ハイブリッドを比較 → 縦固定を経て横⇄縦切替に落ち着いた)。タイトル類は当面なし。設定は1カテゴリに格上げ(旧⚙シートは廃止) | **アプリ内タブ実装済み(2026-08-11)**。OSマルチウィンドウ経由の複数セッションも検証済み(同日、追加実装ゼロ)——タブ×ウィンドウの組み合わせで自由に多重化できる。残り: 接続先の並べ替え・検索、タブの並べ替え(ドラッグ)、ライセンス全文の同梱(App Store提出前に必須) |
+| ホーム画面 | 接続先の保存・一覧・タップ接続・編集(2026-08-11)。コンパクトな行(深紅のアイコンタイル+認証バッジ)。**カテゴリナビ化(2026-08-11)**: Connections / SSH Keys / Known Hosts / Settings を iOS18 sidebarAdaptable `TabView`(横タブ⇄縦サイドバーをトグルで切替)で切替え。接続先が増えても鍵・ホスト・設定が埋もれない(横タブ/縦タブ/ハイブリッドを比較 → 縦固定を経て横⇄縦切替に落ち着いた)。タイトル類は当面なし。設定は1カテゴリに格上げ(旧⚙シートは廃止)。Custom Keys もカテゴリとして追加(2026-09-24。設定の下に埋めるより1項目として出す判断) | **アプリ内タブ実装済み(2026-08-11)**。OSマルチウィンドウ経由の複数セッションも検証済み(同日、追加実装ゼロ)——タブ×ウィンドウの組み合わせで自由に多重化できる。残り: 接続先の並べ替え・検索、タブの並べ替え(ドラッグ)、ライセンス全文の同梱(App Store提出前に必須) |
 | ライブラリ追従 | libghostty-vt はpre-1.0でAPI不安定 | Ghosttyのcommit固定の仕組みを入れる(未着手)。swift-nio-ssh は 0.15.0 に固定済み |
 | 認証方式 | パスワード / ed25519鍵(**鍵管理UI実装済み・実機検証済み 2026-08-10**: アプリ内で生成した鍵で鍵認証専用サーバーへのログイン成功。アプリ内生成が主経路・ペーストインポート併設・秘密鍵はKeychain保存でエクスポート不可・複数鍵の名前付き管理)。認証失敗はフェーズ付きエラーで即時報告 | パスフレーズ付き鍵のインポート、RSA/ECDSA、keyboard-interactive(NIOSSH未対応)、Secure Enclave(P-256のみのため要検討)、「この鍵をサーバーに登録」ヘルパー(ssh-copy-id相当) |
 | クリップボード | **貼り付け実装済み(2026-09-13、§4.4)**: ハードウェアCmd+V(`paste(_:)`+`canPerformAction`)とキーバーの `UIPasteControl`。ブラケットペースト(モード2004)対応、非対応時はLF→CR正規化 | Cmd+V と UIPasteControl の手動/実機確認、ターミナル→クリップボード(テキスト選択が前提)、OSC 52(リモートからのクリップボード書き込み)、長押し編集メニュー |
@@ -763,7 +786,7 @@ OSの慣習とターミナルの慣習が衝突する場面では唯一の正解
 |---|---|
 | ハードウェアCtrl+Space | システムの入力ソース切り替えに譲る(日本語入力優先のアプリだから)。NULはCtrl+@で代用可 |
 | Option as Meta | 未実装(=OS標準の記号入力のまま)。emacs/zshユーザー向けに設定化候補 |
-| キーバー構成 | esc/tab/ctrl/矢印固定。カスタマイズは設定化候補 |
+| キーバー構成 | 組み込みキー(esc/tab/ctrl/矢印/ペースト)は固定・並び替え不可。ユーザー定義のカスタムキーは実装済み(2026-09-23/24、バー上の＋/長押し+ホームの Custom Keys カテゴリ)。組み込みキーの取捨選択と、ハードウェアキーボード接続時にバーを隠す設定は設定化候補 |
 | タップでのキーボード再表示 | 表示中のタップは何もしない(将来カーソル移動・選択に割当予定) |
 | 複数行ペーストの確認 | 出さない。ブラケットペースト非対応のプログラムに改行入りを貼ると行ごとに実行される(端末の標準挙動)。Ghosttyの `clipboard-paste-protection` 相当の確認ダイアログは設定化候補 |
 

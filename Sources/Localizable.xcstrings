@@ -390,6 +390,61 @@
       "localizations" : {
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "SanzuTermは以下のオープンソースプロジェクトの上に作られています。" } }
       }
+    },
+    "Custom Keys" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "カスタムキー" } }
+      }
+    },
+    "No Custom Keys" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "カスタムキーはありません" } }
+      }
+    },
+    "Add commands you type often, here or with the + key on the keyboard bar. Each one becomes a key after the arrow keys." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "よく打つコマンドを、ここかキーボード上のバーの＋キーから追加してください。それぞれが矢印キーの右にキーとして並びます。" } }
+      }
+    },
+    "Add Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "キーを追加" } }
+      }
+    },
+    "New Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "新しいキー" } }
+      }
+    },
+    "Edit Key" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "キーを編集" } }
+      }
+    },
+    "Label" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ラベル" } }
+      }
+    },
+    "Command" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コマンド" } }
+      }
+    },
+    "The label is the key's caption. Leave it empty to show the command itself." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ラベルはキーに表示される文字です。空にするとコマンドがそのまま表示されます。" } }
+      }
+    },
+    "Send Enter" : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Enterを送信" } }
+      }
+    },
+    "On, the command runs as soon as you tap the key. Off, it is typed at the prompt for you to finish." : {
+      "localizations" : {
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "オンにするとキーをタップした時点でコマンドが実行されます。オフにするとプロンプトに入力されるだけなので、続きを打ってから実行できます。" } }
+      }
     }
   },
   "version" : "1.0"

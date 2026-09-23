@@ -236,6 +236,13 @@ bodyの評価中に読まれたプロパティが記録され、**そのプロ�
 - `@ObservationIgnored` は監視対象から外す印。`engine` や `connection` は
   UIが直接読まないので追跡不要(かつ追跡させると意味のない再描画の種になる)
 
+- **共有ストアの監視**(`CustomKeyStore.shared`、2026-09-23): `@Observable` は
+  `@State` で持たなくても、**bodyの中で読めば追跡される**。`PaneView` は
+  `CustomKeyStore.shared.keys` を読んで `TerminalGridView` に渡すだけで、
+  エディタが `save` した瞬間にそのペインが再評価され、`updateUIView` 経由で
+  UIKitのキーバーが組み直る。`static let shared` を `@MainActor` クラスに置くと
+  Swift 6 の並行性検査でもアクセス側の隔離が自動的に揃う
+
 補足: 2023年以前のコードでは `ObservableObject` + `@Published` + `@StateObject` という
 旧世代の仕組みが使われている。古い記事を読むときは `@Observable` の前身と読み替える。
 
@@ -300,6 +307,9 @@ TextField("Host", text: $host)      // "Host" は文字列であり翻訳キー�
   端末の言語設定に応じてOSが選ぶ
 - 動作確認は起動引数で言語を強制できる:
   `xcrun simctl launch <UDID> com.hidapple.sanzuterm -AppleLanguages "(ja)"`
+- UIKit側(`UITextField.placeholder` など)は `LocalizedStringKey` を受け取らないので、
+  `String(localized: "Command")` で明示的にカタログを引く(カスタムキー編集シートの
+  `CommandField`)
 
 ## 5.6 Keychainとシート群 — 鍵管理UIで使っているもの
 
@@ -409,6 +419,17 @@ SwiftUI側(毎回作り直る宣言の世界)とUIKit側(1個のオブジェク�
 
 (逆方向のイベント通知が複雑になる場合は `Coordinator` という仕組みを使うが、
 現状はクロージャ `onInput` を渡すだけで足りている)
+
+同じ橋を小物にも使っている(2026-09-23): 設定のカスタムキー編集シートの
+`CommandField`(`Sources/CustomKeysView.swift`)は `UITextField` を包んだ
+`UIViewRepresentable`。SwiftUIの `TextField` には smart quotes を切るモディファイアが
+無く、シェルコマンドの `"` が `“` に化けるのを防ぐにはUIKitの `smartQuotesType = .no`
+が要るため。往路は `updateUIView` で `field.text` に流し、復路は `.editingChanged` の
+`UIAction` から `@Binding` に書き戻す(Coordinator不要の最小形)。
+また `TerminalGridView` の `customKeys` はこの橋をデータが通る例:
+`PaneView` が読んだストアの配列が `updateUIView` で UIView に流れ、UIView側の `didSet` が
+差分のあるときだけキーバーを組み直す。逆向き(バー→SwiftUI)は
+`onCustomKeyAction`(§7 inputAccessoryView の項)。
 
 ### UIView側の部品
 
@@ -593,6 +614,28 @@ iOSキーボードに存在しないターミナル必須キー(Esc / Tab / Ctrl
   ボタンの点灯状態は `isSelected` + `configurationUpdateHandler` で表現
 - ボタンのアクションは古い`#selector`ではなく `UIAction { }` クロージャで登録
   (UIKitの近代的スタイル)
+- **カスタムキー帯(2026-09-23)**: 組み込みキーの `UIStackView`(`fillEqually`)の右に
+  `UIScrollView` + 横 `UIStackView` を置き、ユーザー定義キーを並べる。
+  スクロール内容のサイズは `contentLayoutGuide`(中身)と `frameLayoutGuide`(枠)に
+  制約を張って決める——中身の幅はスタックの内在サイズ任せ、高さだけ枠に揃える、
+  というのが横スクロール帯の定石。`delaysContentTouches = false` でボタンが
+  タッチ即座にハイライトする(既定ではスクロール判定のため遅延する)
+- **優先度で縮む固定幅**: 組み込みグループの幅制約は `priority = .defaultHigh`(750)に
+  しておき、狭いウィンドウでは必須制約(帯の幅≥0)に負けて縮む。必須(1000)にすると
+  Auto Layout が「同時に満たせない」警告を吐いて片方を勝手に捨てる
+- **`UIButton.menu` = 長押しメニュー**: `menu` を設定し `showsMenuAsPrimaryAction` を
+  既定の false のままにすると、タップは通常のアクション、**長押しでメニュー**になる
+  (カスタムキーの Edit/Delete)。`UIContextMenuInteraction` を自分で付ける必要はない。
+  `UIAction(attributes: .destructive)` で赤い項目
+- **UIKit→SwiftUI の逆方向通知**: バーは `CustomKeyAction`(add/edit/delete)を
+  クロージャで報告するだけ。`TerminalGridView`(representable)の `onCustomKeyAction` を
+  経由して `PaneView` の `@State editingCustomKey` に届き、`.sheet(item:)` が
+  `CustomKeyEditor` を出す。UIKit側からSwiftUIのシートは出せないので、
+  「意図を上に投げ、SwiftUIが状態を書き換えて表示する」形にする
+- **`UIButton.Configuration` のキャプション**: `titleLineBreakMode = .byTruncatingTail`
+  を指定しないと、幅が足りないときタイトルが**2行に折り返す**(ctrlが「ctr/l」になった。
+  シミュレータのスクリーンショットで発見)。`contentInsets` を既定の12ptから8ptに
+  詰めて56ptに "ctrl" を収めている
 
 ### paste(_:) と UIPasteControl — クリップボードからの貼り付け(2026-09-13)
 

@@ -4,13 +4,14 @@ import SwiftUI
 /// selection value.
 enum HomeCategory: Hashable {
     case connections
+    case customKeys
     case sshKeys
     case knownHosts
     case settings
 }
 
-/// The app's landing screen: a category navigator (connections, SSH keys,
-/// known hosts, settings) built on the iOS 18 sidebar-adaptable `TabView`,
+/// The app's landing screen: a category navigator (connections, custom
+/// keys, SSH keys, known hosts, settings) built on the iOS 18 sidebar-adaptable `TabView`,
 /// so the user can switch between a top tab bar and a left sidebar. Tap a
 /// connection to connect, swipe to delete, long-press to edit. The
 /// new-connection editor and dev auto-connect hang off the container so
@@ -30,6 +31,12 @@ struct HomeView: View {
         TabView(selection: $selection) {
             Tab("Connections", systemImage: "server.rack", value: HomeCategory.connections) {
                 connectionsDetail
+            }
+            // Its own category rather than a row inside Settings: keys
+            // are something to tweak often, and the home menu keeps them
+            // one tap away (2026-09-24).
+            Tab("Custom Keys", systemImage: "keyboard", value: HomeCategory.customKeys) {
+                NavigationStack { CustomKeysView() }
             }
             Tab("SSH Keys", systemImage: "key.fill", value: HomeCategory.sshKeys) {
                 NavigationStack { KeysListView() }

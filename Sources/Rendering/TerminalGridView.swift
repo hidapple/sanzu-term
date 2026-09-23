@@ -11,6 +11,10 @@ struct TerminalGridView: UIViewRepresentable {
     /// Called with pasted text (Cmd+V, the key bar's paste key); the
     /// receiver decides bracketing and newline translation.
     var onPaste: ((String) -> Void)?
+    /// User-defined keys for the software key bar, in bar order.
+    var customKeys: [CustomKey] = []
+    /// The bar's + key and long-press menu (add / edit / delete a key).
+    var onCustomKeyAction: ((CustomKeyAction) -> Void)?
     /// Reports how many cells fit whenever the layout size changes:
     /// (cols, rows, cell size in device pixels).
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
@@ -37,6 +41,8 @@ struct TerminalGridView: UIViewRepresentable {
         view.fontSize = fontSize
         view.onInput = onInput
         view.onPaste = onPaste
+        view.customKeys = customKeys
+        view.onCustomKeyAction = onCustomKeyAction
         view.onGridSizeChange = onGridSizeChange
         view.onMouseTap = onMouseTap
         view.onFocus = onFocus
@@ -85,6 +91,7 @@ final class TerminalGridUIView: UIView {
 
     var onInput: ((String) -> Void)?
     var onPaste: ((String) -> Void)?
+    var onCustomKeyAction: ((CustomKeyAction) -> Void)?
     var onGridSizeChange: ((Int, Int, (width: Int, height: Int)) -> Void)?
     var onMouseTap: ((Float, Float) -> Bool)?
     var onFocus: (() -> Void)?
@@ -263,10 +270,20 @@ final class TerminalGridUIView: UIView {
         let bar = TerminalKeyBar(pasteTarget: self)
         bar.onKey = { [weak self] sequence in self?.onInput?(sequence) }
         bar.onCtrlToggle = { [weak self] armed in self?.stickyCtrl = armed }
+        bar.onCustomKeyAction = { [weak self] action in self?.onCustomKeyAction?(action) }
         return bar
     }()
 
     override var inputAccessoryView: UIView? { keyBar }
+
+    /// Custom keys for the bar, pushed from SwiftUI on every store
+    /// change (the bar rebuilds only when the list actually differs).
+    var customKeys: [CustomKey] = [] {
+        didSet {
+            guard customKeys != oldValue else { return }
+            keyBar.customKeys = customKeys
+        }
+    }
 
     // MARK: Paste (2026-09-13)
 

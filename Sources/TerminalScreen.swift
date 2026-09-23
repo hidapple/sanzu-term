@@ -155,6 +155,10 @@ private struct PaneView: View {
     var tab: TerminalTabModel
     var fontSize: Double
 
+    /// Key being added/edited from this pane's key bar (+ or long
+    /// press); non-nil presents the editor sheet.
+    @State private var editingCustomKey: CustomKey?
+
     var body: some View {
         ZStack {
             Color(cgColor: (session.snapshot?.background
@@ -166,6 +170,16 @@ private struct PaneView: View {
                     fontSize: fontSize,
                     onInput: { session.send($0) },
                     onPaste: { session.paste($0) },
+                    // Read here so this pane re-renders (and its key
+                    // bar rebuilds) when the store changes.
+                    customKeys: CustomKeyStore.shared.keys,
+                    onCustomKeyAction: { action in
+                        switch action {
+                        case .add: editingCustomKey = CustomKey()
+                        case .edit(let key): editingCustomKey = key
+                        case .delete(let key): CustomKeyStore.shared.delete(id: key.id)
+                        }
+                    },
                     onGridSizeChange: { cols, rows, cellPx in
                         session.setGridSize(cols: cols, rows: rows, cellSizePx: cellPx)
                     },
@@ -188,6 +202,9 @@ private struct PaneView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $editingCustomKey) { key in
+            CustomKeyEditor(key: key)
+        }
         .overlay {
             // Focus border, only when there is a choice to indicate.
             if tab.paneCount > 1, tab.focusedSessionID == session.id {

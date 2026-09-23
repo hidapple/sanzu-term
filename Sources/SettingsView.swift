@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings pane: terminal preferences and about info. Two homes:
+/// Settings pane: terminal preferences (font size, agent panel) and
+/// about info. Two homes:
 /// - a category in the home screen's navigator (chromeless — the tab
 ///   names it), and
 /// - a sheet from the terminal's tab strip ⚙ (`isSheet`), where it gets

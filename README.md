@@ -73,3 +73,7 @@ xcrun simctl launch $UDID com.hidapple.sanzuterm
 - **libghostty のAPIは未安定**(pre-1.0、破壊的変更が予告されている)。Ghosttyのcommitを固定して意識的に追従する
 - flakeは `mkShellNoCC` を使う。通常の `mkShell` だとNix stdenvのxcrunシムがXcodeを隠し、Zigが `DarwinSdkNotFound` で失敗する
 - ghostty-vt.xcframework のシミュレータスライスはarm64のみ。`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64` を設定済み(project.yml)
+
+## ライセンス
+
+[MIT](LICENSE)

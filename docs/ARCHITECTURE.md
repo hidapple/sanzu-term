@@ -2,7 +2,6 @@
 
 このドキュメントは、現時点(SSH層まで)の実装を「なぜこう作ったか」も含めて解説する。
 コードを読むときの地図として使うこと。
-iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_GUIDE.md) にある。
 
 ## 0. 前提知識:ターミナルアプリは何をするものか
 
@@ -86,7 +85,7 @@ iOS特有のコンポーネント(SwiftUI/UIKit)の解説は [IOS_GUIDE.md](IOS_
 | `Sources/AgentPanelView.swift` | 左側のAgentパネル(1行=1 Agentプロセス。execチャネルでpsをポーリング検出、セッション見出し+ベル行、タップでタブ切替) |
 | `Sources/ContentView.swift` | ルート: タブストリップ+ページルーティング(接続開始〜接続中〜接続済=ターミナルページ / それ以外=ホーム)+セッション系アラート常設 |
 | `Sources/TerminalScreen.swift` | ターミナルページ(タブのペインツリーを再帰描画。splitは`GeometryReader`で比率配分+ドラッグ可能な境界。ペインごとに接続中=スピナー+Cancel / 接続済=セルグリッド) |
-| `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳。IOS_GUIDE §5.5) |
+| `Sources/Localizable.xcstrings` | UI文字列のString Catalog(英語ベース+日本語訳) |
 | `Vendor/ghostty-vt.xcframework` | libghostty-vt 本体(`scripts/build-ghostty-vt.sh` でビルド) |
 
 ## 3. 端末エミュレーション層(libghostty-vt と TerminalEngine)
@@ -231,7 +230,7 @@ libghostty-vt のマウスエンコーダ(`ghostty_mouse_encoder_*`)をエンジ
 
 ### 3.7 スクロール — スワイプの3経路ルーティング(2026-08-30)
 
-スクロールジェスチャの物理は**非表示のUIScrollView**が担う(§IOS_GUIDE 7.5)。
+スクロールジェスチャの物理は**非表示のUIScrollView**が担う。
 初版は自前のパン量子化だったが「反応が鈍い・思い通りに動かない」という
 実機フィードバックで差し替えた(慣性ゼロ+1セルのデッドゾーンが原因)。
 ドライバから出た行イベントは、デスクトップ端末のホイールと同じ優先順位で
@@ -647,7 +646,7 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
     `setSplitRatio(_:of:)` に書く(ライブ更新。グリッドはセル境界を跨いだときだけ
     サイズを再報告するので、リモートのリフローもセル単位で段階的)。
     最小ペイン60pt、ダブルタップで50/50に戻す、ドラッグ中は境界がアクセント色。
-    グラブ領域は兄弟ペインの上に被さるので `zIndex(1)` が要る(IOS_GUIDE §7)。
+    グラブ領域は兄弟ペインの上に被さるので `zIndex(1)` が要る。
     ペインを閉じると親splitごと消えるので比率も自然に消える
   - キーボードの重なり計算(§4)は各グリッドが自分とキーボードの交差を測る方式
     なので、分割してもペインごとに正しく縮む(下段だけ縮み上段は無傷)

@@ -798,5 +798,5 @@ OSの慣習とターミナルの慣習が衝突する場面では唯一の正解
 - エンドツーエンド検証は、ユーザーのSSH設定に触れない隔離sshd
   (scratchpad に host key / authorized_keys / sshd_config を生成、port 2222、鍵認証のみ)
   を立てて、`SANZU_DEV_SSH` 自動接続で行う
-- ビルドは `make ipad` / `make sim`(Makefile)。生成物は固定パス `.build/` に出る。
+- ビルドは `make ipad IPAD=<devicectl id>` / `make sim`(Makefile。実機IDはリポジトリに置かず環境変数かコマンドラインで渡す)。生成物は固定パス `.build/` に出る。
   `project.yml` が原本で xcodeproj はコミットしない(`make gen` で再生成)

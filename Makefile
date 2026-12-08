@@ -1,9 +1,10 @@
 # Dev-loop task runner. `make help` for the list.
 #
-# Device identifiers: override on the command line when targeting other
-# hardware, e.g. `make ipad IPAD=<devicectl-identifier>`.
+# Device identifier: pass the iPad's devicectl identifier via the
+# environment or the command line, e.g. `make ipad IPAD=<identifier>`.
+# Find it with `xcrun devicectl list devices`.
 
-IPAD ?= 5B248786-C6AE-5261-A2EF-96E277DA3ABD# iPad Air 11-inch (M3)
+IPAD ?=
 BUNDLE_ID := com.hidapple.sanzuterm
 PROJECT := SanzuTerm.xcodeproj
 SCHEME := SanzuTerm
@@ -12,10 +13,10 @@ DERIVED := .build
 APP_DEVICE := $(DERIVED)/Build/Products/Debug-iphoneos/SanzuTerm.app
 APP_SIM := $(DERIVED)/Build/Products/Debug-iphonesimulator/SanzuTerm.app
 
-.PHONY: help gen build-ipad ipad build-sim sim clean
+.PHONY: help gen check-ipad build-ipad ipad build-sim sim clean
 
 help:
-	@echo "make ipad       - build, install, and launch on the iPad (IPAD=<id> to override)"
+	@echo "make ipad       - build, install, and launch on the iPad (requires IPAD=<id>)"
 	@echo "make sim        - build, install, and launch on the booted simulator"
 	@echo "make gen        - regenerate SanzuTerm.xcodeproj from project.yml"
 	@echo "make build-ipad - device build only"
@@ -30,7 +31,11 @@ build-ipad: gen
 	  -destination 'generic/platform=iOS' \
 	  -derivedDataPath $(DERIVED) -allowProvisioningUpdates build
 
-ipad: build-ipad
+check-ipad:
+	@test -n "$(IPAD)" || { echo "error: set IPAD=<devicectl identifier> (see: xcrun devicectl list devices)" >&2; exit 1; }
+
+# check-ipad first so a missing IPAD fails before the long build.
+ipad: check-ipad build-ipad
 	xcrun devicectl device install app --device $(IPAD) $(APP_DEVICE)
 	@# Launch fails when the iPad is locked; the install has already
 	@# succeeded at that point, so treat launch as best-effort.

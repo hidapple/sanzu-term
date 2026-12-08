@@ -32,9 +32,9 @@ nix develop            # Zig + XcodeGen が入ったシェル
 日常のビルド・インストールはMakefileにまとまっている:
 
 ```sh
-make ipad   # 実機iPadへビルド→インストール→起動(要接続・ロック解除)
-make sim    # 起動中のシミュレータへビルド→インストール→起動
-make help   # その他のターゲット
+make ipad IPAD=<id>  # 実機iPadへビルド→インストール→起動(要接続・ロック解除。idは `xcrun devicectl list devices` で確認)
+make sim             # 起動中のシミュレータへビルド→インストール→起動
+make help            # その他のターゲット
 ```
 
 以下は初回セットアップと、Makefileが内部で行っていることの説明。

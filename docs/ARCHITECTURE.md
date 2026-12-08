@@ -1,7 +1,7 @@
 # SanzuTerm アーキテクチャ解説
 
-このドキュメントは、現時点(SSH層まで)の実装を「なぜこう作ったか」も含めて解説する。
-コードを読むときの地図として使うこと。
+このドキュメントは、開発休止時点(2026-12)の実装を「なぜこう作ったか」も含めて解説する。
+コードを読むときの地図として使うこと。各所の日付は、その機能を実装・検証した日。
 
 ## 0. 前提知識:ターミナルアプリは何をするものか
 
@@ -77,7 +77,7 @@
 | `Sources/KeysView.swift` | 鍵管理UI(一覧/選択/生成/ペーストインポート/詳細/削除) |
 | `Sources/SSH/ConnectionStore.swift` | 保存済み接続先(メタデータはJSON、パスワードのみKeychain) |
 | `Sources/HomeView.swift` | ホーム画面(iOS18 sidebarAdaptable `TabView`=横タブ⇄縦サイドバー切替: Connections/Custom Keys/SSH Keys/Known Hosts/Settings)+TOFU/エラーアラート・接続編集シート・dev自動接続 |
-| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / Agentパネル / About / Licenses)。ホームの1カテゴリ+ストリップ⚙からのシート(`isSheet`)の二形態 |
+| `Sources/SettingsView.swift` | 設定ペイン(フォントサイズ / Agentパネル / About / Licenses)。ホームの1カテゴリ+ストリップ⚙からのシート(`isSheet`)の二形態。ホームの Known Hosts カテゴリ(`KnownHostsView`=記録の一覧・スワイプ削除)も同居 |
 | `Sources/CustomKeysView.swift` | ホームの Custom Keys カテゴリ(一覧=バーの並び順。並べ替え・スワイプ削除・タップ編集・＋追加)+編集シート `CustomKeyEditor`(バーの＋/長押しからも表示)。コマンド欄は smart quotes を切った `UITextField` ラッパー(`CommandField`) |
 | `Sources/Theme.swift` | アプリのアクセントカラー(深紅、2026-08-11のデザイン検討で決定) |
 | `Sources/SessionManager.swift` | ウィンドウ内のタブ管理(`[TerminalTabModel]`+アクティブタブ)+分割・ペイン除去の配線 |
@@ -713,7 +713,7 @@ NIOのコールバック(`onOutput` / `onClose`)は**NIOのイベントループ
   帯ごと非表示にする。接続を始めるとチップが出て自動で復帰する
   (この状態ではストリップ内のCmd+T/Wは効かないが、ホーム側の接続導線で代替できる)
 - **ホーム画面(2026-08-11〜)**: iOS18の **sidebarAdaptable `TabView`** で
-  Connections / SSH Keys / Known Hosts / Settings を切替える。既定は上部の横タブバー、
+  Connections / Custom Keys / SSH Keys / Known Hosts / Settings を切替える。既定は上部の横タブバー、
   タブバー左端のトグルで**縦サイドバーに変形**できる(横⇄縦をユーザーが選べる)。
   接続先が増えても鍵・ホスト・設定が下に埋もれない狙い(当初は1本のListに全部 →
   縦サイドバー固定 → 横⇄縦切替、とユーザーと反復)。タイトル/ブランドヘッダーは
@@ -763,7 +763,7 @@ SIMCTL_CHILD_SANZU_DEV_SSH=/path/to/dev_ssh.json \
 |---|---|---|
 | IME(本命) | `UITextInput` v1実装済み。シミュレータで日本語入力(変換・候補・確定)の動作確認済み(2026-08-09) | 実機・多様なIME(ローマ字/かな/中国語等)での検証、音声入力、preeditの右端折り返し |
 | Ctrl修飾キー | 実装済み: ハードウェア(pressesBegan)+ソフトウェア(キーバーのスティッキーCtrl)。Esc/Tab/矢印もキーバーに搭載。ユーザー定義のカスタムキー(コマンド1発。2026-09-23/24)も同バーの右側に追加済み。バー上の＋/長押しとホームの Custom Keys カテゴリで管理 | 対話的な動作確認、Option-as-Meta(Alt+キー→ESCプレフィックス) |
-| ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09) | known_hosts管理UI(記録の閲覧・削除)、鍵ローテーション時のUX |
+| ホスト鍵検証 | TOFU+指紋確認UI実装済み。初回確認/一致スルー/不一致警告の3経路をシミュレータで検証済み(2026-08-09)。ホームの Known Hosts カテゴリで記録の閲覧・削除が可能 | 対応済み。サーバー鍵の変更時は不一致警告の「Trust New Key and Connect」で新しい鍵に置き換えられる |
 | 画面サイズ | 可変対応済み。ビューサイズ→列・行数を計算し、libghostty resize+`WindowChangeRequest` でリモートに伝搬(サーバー側PTYの追従をstty sizeで実証済み)。80×24は接続直後の初期値のみ | 回転・Split View・キーボード出現時の実機確認 |
 | スクロールバック | v1実装済み(2026-08-30、§3.7)。スワイプ/トラックパッド2本指→マウストラッキング時はホイール送信・alt画面は矢印キー・プライマリはローカルviewportスクロール。入力で最下部へスナップ。シミュレータで履歴閲覧を検証済み | 慣性スクロール、スクロール位置インジケータ+最下部へ戻るボタン、ピンチでの履歴ジャンプ、実機での操作感確認 |
 | マウス対応 | タップ→クリック(press+release)実装済み(2026-08-22、§3.6)。リモートがマウストラッキング有効時のみ送信、無効時は従来のタップ動作 | スクロール(ボタン4/5をパンから)、ドラッグ(motion)、右クリック相当(長押し?)、モード無効時のタップでカーソル移動 |
